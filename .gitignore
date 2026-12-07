@@ -1,0 +1,25 @@
+# Raw data and generated outputs (re-created by the notebook)
+UrbanEV/
+outputs/
+ckpt/
+*.pkl
+*.npy
+cp610_outputs.zip
+
+# Python / Jupyter
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.venv/
+venv/
+.env
+
+# LaTeX build files
+*.aux
+*.log
+*.out
+*.synctex.gz
+
+# OS
+.DS_Store
+Thumbs.db

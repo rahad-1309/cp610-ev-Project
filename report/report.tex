@@ -1,0 +1,89 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{multirow}
+\usepackage[hidelinks]{hyperref}
+\usepackage[font=footnotesize]{caption}
+\setlength{\textfloatsep}{6pt plus 2pt minus 2pt}
+\setlength{\floatsep}{5pt plus 2pt minus 2pt}
+\setlength{\abovecaptionskip}{3pt}
+
+\begin{document}
+
+\title{Which Neighbours Matter? Geographic vs.\ Usage-Pattern Relationships in Short-Term EV Charging Occupancy Forecasting}
+
+\author{\IEEEauthorblockN{Shwan Majeed (265853330) \quad Md Rahad Islam Bhuiyan (265818320)}
+\IEEEauthorblockA{CP610 Data Analysis, Wilfrid Laurier University, Fall 2026}}
+
+\maketitle
+
+\begin{abstract}
+Graph forecasters usually assume nearby zones are informative. We test this for hourly EV charging occupancy in 275 Shenzhen zones (UrbanEV). We hold one LightGBM model fixed and change only the neighbour information it receives: none, geographic (5 nearest zones), usage-pattern (5 zones with the most similar training-period routine), and random zones as a control. Neighbour features never improve overall accuracy, and geographic neighbours are no more informative than random zones. Usage-pattern neighbours, however, are significantly more informative than random or geographic ones in high-utilization hours at 3\,h and 6\,h ahead ($-0.5\%$ MAE, Holm $p\le0.001$), robustly across settings. The same neighbours hurt during the Spring Festival, and the zones with the most similar neighbours are hurt most.
+\end{abstract}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.86\textwidth]{figs/main_crop.png}
+\caption{Test-set $\Delta$MAE vs.\ random neighbours (95\% day-block bootstrap CI; $<0$ = more informative than random).}
+\label{fig:main}
+\end{figure*}
+
+\section{Introduction and Research Questions}
+Spatio-temporal graph forecasters often build their graph from geographic adjacency~\cite{kuang2024}. Multi-graph models also add functional-similarity graphs~\cite{geng2019}, but they mix several graphs inside one deep model and report only aggregate accuracy. It therefore remains unclear \emph{which} relationship carries information, and under which urban conditions. \textbf{RQ:} \emph{Do geographically nearby zones or zones with similar historical charging patterns provide more useful information for 1/3/6\,h occupancy forecasting, and does this differ in high-utilization periods?} \textbf{SQ1:} where (zone type, time, holidays) does neighbour information help or fail? \textbf{SQ2:} how much do the two neighbour types overlap? We wrote the hypotheses before seeing any results. H1: neighbours beat no neighbours and random neighbours. H2: pattern neighbours beat geographic ones. H3: gains are larger in high-utilization hours.
+
+\section{Data and Urban Exploration}
+UrbanEV~\cite{urbanev} gives hourly occupied-charger counts for 275 traffic zones (Sep 2022--Feb 2023, 4{,}344\,h), together with charger capacity, adjacency and distance matrices, zone polygons and 712k POIs. The target is the occupancy rate (busy chargers / capacity).
+\textbf{Data quality (Ch.~2).} The tables have no NaNs, duplicates or over-capacity values. We did find frozen feeds: 50 zones hold a constant value for $\ge$1 week, some at 100\% capacity, which would create fake ``full'' hours. Two citywide outages occur (about 25 Oct; from 20 Jan). We mask constant runs of $\ge$48\,h (5.1\% of zone-hours; 11.5\% of the test period) and do not impute targets. The missingness is MAR: small zones are masked far more often (Spearman $\rho{=}{-}0.62$ with capacity, $\chi^2$ $p<10^{-20}$), so we also report results per subgroup.
+\textbf{Urban structure.} Charging peaks around 01:00 and is lowest around 18:00, the reverse of traffic. A zone's own hour-of-week routine explains 74\% of training variance. The raw rate clusters in space (Moran's $I=0.11$, permutation $p=0.001$), but anomalies relative to the routine barely do ($I=0.011$). Routine similarity does not decay with distance: pattern neighbours lie about 18.5\,km away versus 2\,km for geographic ones, and the two sets overlap by only 3\% (Jaccard) (SQ2). With only three POI categories, all present in every zone, IDF is constant and TF-IDF degenerates (Ch.~4). We therefore cluster zones on location quotients, POI and road density and distance to the CBD ($k$-means, $k{=}4$ chosen by silhouette). Central road-dense zones have the \emph{lowest} and flattest utilization; peripheral residential and food-service zones are the busiest and most nocturnal.
+
+\section{Method}
+\textbf{Neighbour sets} ($k{=}5$, built from training data only): N1-geo (nearest by distance), N1-adj (polygon adjacency), N2-pattern (top Pearson similarity of 168-h training profiles, i.e.\ item-based $k$NN similarity~\cite{sarwar2001}, Ch.~3), N2-comove (top correlation of training anomalies) and N3-random (5 random sets, a control for ``more features'').
+\textbf{Fixed model.} One global LightGBM~\cite{lgbm} per horizon $h$ uses 21 base features (own lags, rolling means, anomaly, training routine at the target hour, calendar, prices, static zone features). Each neighbour variant adds the \emph{same} 6 features (neighbour mean and max rate, mean anomaly, rate at the target hour yesterday), so only the choice of neighbours changes.
+\textbf{Protocol (Ch.~1).} We use a chronological split (train Sep--Nov, validation Dec, test Jan--Feb) with 1-day gaps. An automated unit test scrambles all values after $t_0$ and confirms that no feature at $t\le t_0$ changes. We ran 50 random-search trials on validation using N0 at $h{=}3$; L1 loss won, since the target is discrete and often unchanged. The hyper-parameters and the number of trees are then frozen for every variant. Final models are trained on train+val (5 seeds for N0, N1-geo and N2-pattern), and the test set is scored once. \textbf{High utilization (HU)} means a rate $\ge$ the zone's own training 90th percentile, because a fixed 90\% threshold occurred in only 0.8\% of hours. \textbf{Statistics:} paired Wilcoxon tests across zones with rank-biserial effect size $r$ and Holm correction, plus day-block bootstrap 95\% CIs.
+
+\begin{table}[t]
+\centering\footnotesize
+\caption{Test MAE (percentage points), all hours / HU hours. Neighbour variants: mean over seeds or random sets (sd $\le$0.02\,pp).}
+\label{tab:main}
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{lccc}
+\toprule
+Model & $h{=}1$ & $h{=}3$ & $h{=}6$ \\
+\midrule
+Persistence & 2.49 / \textbf{2.96} & 4.95 / 5.72 & 7.61 / 9.22 \\
+Routine + anomaly & 3.57 / 5.42 & 4.89 / 7.42 & 5.90 / 9.20 \\
+N0 (no neighbours) & \textbf{2.19} / 3.10 & \textbf{3.43} / \textbf{4.83} & \textbf{4.36} / 6.50 \\
+N1 geographic & 2.20 / 3.12 & 3.45 / 4.88 & 4.37 / 6.52 \\
+N1 adjacency & 2.20 / 3.13 & 3.46 / 4.93 & 4.38 / 6.56 \\
+N2 usage-pattern & 2.20 / 3.12 & 3.45 / 4.86 & 4.38 / \textbf{6.49} \\
+N2 co-movement & 2.21 / 3.13 & 3.48 / 4.96 & 4.41 / 6.64 \\
+N3 random & 2.20 / 3.12 & 3.45 / 4.88 & 4.37 / 6.53 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+
+\section{Results}
+N0 beats the best baseline by 12--30\% overall (Table~\ref{tab:main}). \textbf{H1 is not supported:} every neighbour variant is slightly but significantly \emph{worse} than N0 overall (+0.2\% to +0.6\%, Holm $p<0.003$). Random neighbours degrade accuracy by the same amount, so the extra features mostly add noise. The fair comparison is therefore against random neighbours (Fig.~\ref{fig:main}). \textbf{Geographic neighbours are never more informative than random ones} (Holm $p\ge0.37$ at every horizon). \textbf{Usage-pattern neighbours are}, in HU hours: $-0.52\%$ [$-0.75,-0.28$] at $h{=}3$ ($p{=}0.001$, $r{=}{-}0.28$) and $-0.51\%$ [$-0.82,-0.16$] at $h{=}6$ ($p<10^{-6}$, $r{=}{-}0.42$, 66\% of zones improve). They also beat geographic neighbours there ($p\le0.013$), so H2 holds only in HU hours. \textbf{H3 holds for pattern neighbours:} the relative gain is larger in HU hours than in normal hours of the same zones (Holm $p{=}0.004$ at $h{=}3$, $p<10^{-4}$ at $h{=}6$), but not for geographic neighbours. Co-movement neighbours are significantly worse everywhere (up to +1.8\%): correlations between surprises in training do not persist. At $h{=}1$, persistence stays best in HU hours. \textbf{Sensitivity} ($h{=}6$, HU excluding the festival): pattern vs.\ random stays between $-0.61\%$ and $-0.85\%$ with CIs excluding 0 for $k\in\{3,5,10\}$ and frozen-feed thresholds of 24/48/72\,h. The geographic effect is not robust.
+
+\section{Analysis, Urban Insight and Failure Cases}
+\textbf{Technical insight.} At hourly scale a zone's own history dominates, and the neighbour relationship that adds information is \emph{shared routine}, not proximity. Pattern gains grow with neighbour similarity ($\rho{=}{-}0.38$) and with routine stability between training and test ($\rho{=}{-}0.35$), and they are largest in dense food-service zones (median $-1.9\%$), large-capacity zones and the 0--6\,h charging peak.
+\textbf{Urban insight.} Hour-scale surprises in charging demand do not spread to nearby zones. Zones with the same function share citywide drivers of peak demand, such as overnight fleet charging and off-peak prices, even when they are 18\,km apart. Utilization pressure lies in the periphery, not in the CBD.
+\textbf{Failure: reliance trade-off.} During the Spring Festival (mean occupancy $-16\%$), pattern neighbours become significantly harmful (+1.4\% to +3.0\% vs.\ random), while geographic ones stay neutral. The zones with the \emph{most} similar neighbours suffer most ($\rho{=}{+}0.36$, $p<10^{-7}$). A behaviour-based graph thus trades accuracy under stable conditions for fragility under distribution shift. A ``festival-response mismatch'' explanation was not supported ($\rho{=}{-}0.06$). Forecast difficulty overall is driven by zone size (N0 MAE vs.\ log capacity $\rho{=}{-}0.64$): in a small zone, one charger is a large step in the rate.
+
+\section{Limitations and Conclusion}
+The study covers one city and six months, uses zone-level rather than station-level data, and relies on a single festival week. Frozen-feed outages remove 11.5\% of test zone-hours, non-randomly. Neighbour information enters a fixed model as summary features; a GNN might use it differently. Pattern neighbours reliably beat random and geographic ones, but whether they beat \emph{no} neighbours in HU hours depends on the cleaning threshold. \textbf{Conclusion:} for EV charging occupancy, a graph built on similarity of routine carries more useful information than one built on proximity, but only for peak hours and only while routines remain stable. Graph-based forecasters should be stress-tested on holiday periods before deployment.
+
+\begin{thebibliography}{5}
+\footnotesize
+\bibitem{urbanev} H.~Li \emph{et al.}, ``UrbanEV: An open benchmark dataset for urban electric vehicle charging demand prediction,'' \emph{Scientific Data}, vol.~12, art.~523, 2025.
+\bibitem{kuang2024} H.~Kuang, H.~Qu, K.~Deng, and J.~Li, ``A physics-informed graph learning approach for citywide EV charging demand prediction and pricing,'' \emph{Applied Energy}, vol.~363, 2024.
+\bibitem{geng2019} X.~Geng \emph{et al.}, ``Spatiotemporal multi-graph convolution network for ride-hailing demand forecasting,'' in \emph{Proc. AAAI}, 2019.
+\bibitem{sarwar2001} B.~Sarwar, G.~Karypis, J.~Konstan, and J.~Riedl, ``Item-based collaborative filtering recommendation algorithms,'' in \emph{Proc. WWW}, 2001.
+\bibitem{lgbm} G.~Ke \emph{et al.}, ``LightGBM: A highly efficient gradient boosting decision tree,'' in \emph{Proc. NeurIPS}, 2017.
+\end{thebibliography}
+
+\end{document}
