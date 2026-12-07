@@ -31,7 +31,6 @@ cp610-ev-neighbours/
 ├── notebooks/cp610_ev_neighbours.ipynb   # full analysis with saved outputs (run top to bottom)
 ├── src/cp610_ev_neighbours.py            # the same code as a plain script ("# %%" cells)
 ├── figures/                              # figures produced by the notebook
-├── report/                               # IEEE-format report (LaTeX source + PDF)
 ├── presentation/                         # project presentation slides
 ├── data/README.md                        # how the data is obtained (raw data not stored here)
 ├── requirements.txt
