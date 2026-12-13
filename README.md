@@ -11,9 +11,11 @@ Graph-based forecasters usually assume that *nearby* zones carry useful informat
 - **Notebooks:** Contains the notebook file of the full code. 
 - **Presentation:** Contains the presentation slides.
 
-![Main result](figures/fig14_main_result_which_neighbours_matter.png)
+
 
 ## Key findings
+
+![Main result](figures/fig14_main_result_which_neighbours_matter.png)
 
 - **The forecaster:** a global LightGBM model predicts each zone’s occupancy rate 1, 3 and 6 hours ahead and beats the best simple baseline by **12% / 30% / 26%** (test MAE 2.19 / 3.43 / 4.36 percentage points).
 - **H1 rejected:** no neighbour set improves overall accuracy, and **geographic neighbours are no better than random zones** (Holm p ≥ 0.37).
