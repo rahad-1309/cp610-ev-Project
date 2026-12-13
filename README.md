@@ -6,10 +6,11 @@ Graph-based forecasters usually assume that *nearby* zones carry useful informat
 
 ## Overview
 
+- **Final Report:** Contains the final report of the project.
 - **Data Folder:** Contains all necessary information regarding which dataset was used.
 - **Figures:** Contains all of the charts/figures/tables of the results. 
 - **Notebooks:** Contains the notebook file of the full code. 
-- **Presentation:** Contains the presentation slides.
+- **Presentation:** Contains the presentation slides, as well as the Q&A from the presentation.
 
 
 
