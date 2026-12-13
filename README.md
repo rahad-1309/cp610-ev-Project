@@ -1,5 +1,7 @@
-** Geographic vs. Usage-Pattern Relationships in Short-Term EV Charging Occupancy Forecasting
-**
+ Geographic vs. Usage-Pattern Relationships in Short-Term EV Charging Occupancy Forecasting
+
+
+
 Graph-based forecasters usually assume that *nearby* zones carry useful information. We test that assumption for hourly EV charging occupancy in 275 Shenzhen zones. One LightGBM forecaster is held fixed, and only the neighbour information it receives changes: none, geographic, usage-pattern (similar routine), or random zones as a control.
 
 ![Main result](figures/fig14_main_result_which_neighbours_matter.png)
