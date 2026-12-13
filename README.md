@@ -78,14 +78,4 @@ Local runs write all outputs to `./outputs/` (figures, result CSVs, LaTeX tables
 - The notebook writes `environment.json`, every hyper-parameter trial (`hparam_search_log.csv`) and all result tables to its output folder.
 - Note: the saved output of Cell 16 shows the missingness correlation as `rho=0.24` because a later variable overwrote it; the code is fixed in this version and the correct value is **ρ = −0.62** (printed in Cell 4).
 
-## Limitations
 
-One city and six months of zone-level data; one festival week; outages remove 11.5% of test zone-hours (mostly small zones); neighbour information enters a fixed model as summary features, so a graph neural network might use it differently; the peak-hour effect is real but small (≈ 0.5%).
-
-## References
-
-1. H. Li *et al.*, “UrbanEV: An open benchmark dataset for urban electric vehicle charging demand prediction,” *Scientific Data*, 12:523, 2025.
-2. H. Kuang, H. Qu, K. Deng, J. Li, “A physics-informed graph learning approach for citywide EV charging demand prediction and pricing,” *Applied Energy*, 363, 2024.
-3. X. Geng *et al.*, “Spatiotemporal multi-graph convolution network for ride-hailing demand forecasting,” *AAAI*, 2019.
-4. B. Sarwar, G. Karypis, J. Konstan, J. Riedl, “Item-based collaborative filtering recommendation algorithms,” *WWW*, 2001.
-5. G. Ke *et al.*, “LightGBM: A highly efficient gradient boosting decision tree,” *NeurIPS*, 2017.
