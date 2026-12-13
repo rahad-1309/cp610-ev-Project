@@ -1,4 +1,4 @@
-# Which Neighbours Matter? Geographic vs. Usage-Pattern Relationships in Short-Term EV Charging Occupancy Forecasting
+ Geographic vs. Usage-Pattern Relationships in Short-Term EV Charging Occupancy Forecasting
 
 **CP610 Data Analysis — Course Project (Group 4), Wilfrid Laurier University, Fall 2026**
 Shwan Majeed · Md Rahad Islam Bhuiyan
