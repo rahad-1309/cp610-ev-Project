@@ -4,6 +4,13 @@
 
 Graph-based forecasters usually assume that *nearby* zones carry useful information. We test that assumption for hourly EV charging occupancy in 275 Shenzhen zones. One LightGBM forecaster is held fixed, and only the neighbour information it receives changes: none, geographic, usage-pattern (similar routine), or random zones as a control.
 
+## Overview
+
+- **Data Folder:** Contains all necessary information regarding which dataset was used.
+- **Figures:** Contains all of the charts/figures/tables of the results. 
+- **Notebooks:** Contains the notebook file of the full code. 
+- **Presentation:** Contains the presentation slides.
+
 ![Main result](figures/fig14_main_result_which_neighbours_matter.png)
 
 ## Key findings
