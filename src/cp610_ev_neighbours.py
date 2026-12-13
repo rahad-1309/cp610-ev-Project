@@ -1,39 +1,21 @@
-# Auto-exported from notebooks/cp610_ev_neighbours.ipynb (cell order preserved).
-# Run cell by cell ("# %%" markers in VS Code / Spyder) or open the notebook for saved outputs.
+# -*- coding: utf-8 -*-
+"""
+CP610 Group 4 - Which Neighbours Matter?
+Geographic vs. usage-pattern relationships in EV charging occupancy forecasting (UrbanEV, Shenzhen).
 
-# %% [markdown]
-# # Which Neighbours Matter? Geographic vs. Usage-Pattern Relationships in Short-Term EV Charging Occupancy Forecasting
-# **CP610 Data Analysis — Course Project (Group 4)** · Shwan Majeed, Md Rahad Islam Bhuiyan
-#
-# ## Research question (written before any results — CP610 Ch. 1)
-# Do geographically nearby zones or zones with similar historical charging patterns provide more useful information for short-term (1 / 3 / 6 h) occupancy forecasting, and does this differ during high-utilization periods?
-#
-# - **SQ1:** Where (zone type, time of day, holidays) does neighbour information help or fail?
-# - **SQ2:** How much do geographic and usage-pattern neighbours overlap?
-#
-# ## Hypotheses
-# - **H1:** Neighbour information beats no neighbours *and* beats random neighbours.
-# - **H2:** Usage-pattern neighbours beat geographic neighbours.
-# - **H3:** The benefit is larger in high-utilization hours.
-#
-# All neighbour relationships are built from **training data only**; the forecasting model and its hyper-parameters are **held fixed** across neighbour variants.
-#
-# **Run order:** top to bottom. Cell 10 (tuning) takes ~35 min and Cell 11 (main experiment) ~110 min on a Kaggle CPU; Cell 11 checkpoints every fit and resumes if interrupted.
+Script version of notebooks/cp610_ev_project.ipynb. Cells are marked with "# %%" so the file
+can be run cell by cell in VS Code / Spyder / PyCharm, or top to bottom with:
+    python src/cp610_ev_project.py
+"""
 
-
-# %% [markdown]
-# ## 1 · Setup and data download
-
-# %%
-# =====================================================================
-# CELL 1 — Environment setup, reproducibility, and locating UrbanEV
-# =====================================================================
+# %% Step 1
+# Environment setup, reproducibility, and locating UrbanEV
 import os, sys, glob, json, random, subprocess, warnings, platform
 import numpy as np
 import pandas as pd
 warnings.filterwarnings("ignore")
 
-# ---------- Reproducibility (CP610 Ch.1: fix and document seeds) ----------
+# Reproducibility
 SEED = 42
 random.seed(SEED)
 np.random.seed(SEED)
@@ -42,7 +24,6 @@ os.environ["PYTHONHASHSEED"] = str(SEED)
 pd.set_option("display.max_columns", 60)
 pd.set_option("display.width", 220)
 
-# ---------- Libraries ----------
 import scipy, sklearn
 try:
     import lightgbm as lgb
@@ -50,23 +31,34 @@ except ImportError:
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", "lightgbm"], check=True)
     import lightgbm as lgb
 
-# ---------- Output folders ----------
-WORK = "/kaggle/working" if os.path.isdir("/kaggle") else os.path.abspath("outputs")  # local runs write to ./outputs
+# Output folders
+# Output folder: /kaggle/working on Kaggle, ./outputs everywhere else
+# (override with the CP610_WORK environment variable)
+WORK = os.environ.get("CP610_WORK",
+                      "/kaggle/working" if os.path.isdir("/kaggle/working") else os.path.abspath("outputs"))
 FIG_DIR = f"{WORK}/figures"
 RES_DIR = f"{WORK}/results"
 os.makedirs(FIG_DIR, exist_ok=True)
 os.makedirs(RES_DIR, exist_ok=True)
 
-# ---------- Locate the UrbanEV data ----------
+# Locate the UrbanEV data
 def _find_dir(root):
     hits = glob.glob(f"{root}/**/occupancy*.csv", recursive=True)
     return os.path.dirname(hits[0]) if hits else None
 
-DATA_DIR = _find_dir("/kaggle/input")
-SOURCE = "Kaggle input"
+# Look for the data: CP610_DATA_DIR env var, then ./data, then Kaggle input, then clone from GitHub
+DATA_DIR, SOURCE = None, None
+for _root, _name in [(os.environ.get("CP610_DATA_DIR", ""), "CP610_DATA_DIR"),
+                     (os.path.abspath("data"), "local ./data folder"),
+                     ("/kaggle/input", "Kaggle input")]:
+    if _root and os.path.isdir(_root):
+        DATA_DIR = _find_dir(_root)
+        if DATA_DIR:
+            SOURCE = _name
+            break
 
 if DATA_DIR is None:
-    print("UrbanEV not found in /kaggle/input -> cloning official GitHub repo (Internet must be ON)...")
+    print("UrbanEV not found locally -> cloning the official GitHub repo (needs internet)...")
     repo_dir = f"{WORK}/UrbanEV"
     if not os.path.exists(repo_dir):
         r = subprocess.run(
@@ -77,7 +69,6 @@ if DATA_DIR is None:
     DATA_DIR = _find_dir(repo_dir)
     SOURCE = "GitHub clone (IntelligentSystemsLab/UrbanEV)"
     if DATA_DIR is None:
-        # Some versions ship the data zipped — unzip anything found and search again
         for z in glob.glob(f"{repo_dir}/**/*.zip", recursive=True):
             subprocess.run(["unzip", "-o", "-q", z, "-d", os.path.dirname(z)])
         DATA_DIR = _find_dir(repo_dir)
@@ -89,7 +80,7 @@ assert DATA_DIR is not None, (
 print(f"\nData source : {SOURCE}")
 print(f"DATA_DIR    : {DATA_DIR}\n")
 
-# ---------- Inventory of every file (we need exact names/columns for the next cells) ----------
+# File Inventory
 print("=" * 100)
 for root, dirs, files in os.walk(DATA_DIR):
     for f in sorted(files):
@@ -111,7 +102,6 @@ for root, dirs, files in os.walk(DATA_DIR):
             print(f"{rel:<35} {size_mb:7.2f} MB  (non-CSV)")
         print("-" * 100)
 
-# ---------- Save environment info (reproducibility, CP610 Ch.1 / project req. 11) ----------
 env = {
     "python": platform.python_version(), "numpy": np.__version__, "pandas": pd.__version__,
     "scipy": scipy.__version__, "sklearn": sklearn.__version__, "lightgbm": lgb.__version__,
@@ -122,37 +112,30 @@ with open(f"{RES_DIR}/environment.json", "w") as fh:
 print("\nEnvironment:", env)
 
 # %% [markdown]
-# ## 2 · Load, align and audit data quality (CP610 Ch. 2)
+# This code sets up a reproducible Python environment, locates and loads the UrbanEV dataset from Kaggle or GitHub, inventories its files and data structures, and saves environment and version information for reproducibility.
 
-# %%
-# =====================================================================
-# CELL 2 — Load all tables, align on one hourly timeline,
-#          fix the chronological split, and run the CP610 Ch.2
-#          data-quality audit (uniqueness, consistency, completeness,
-#          validity, stuck sensors, representativeness)
-# =====================================================================
-
-# ---------- 1. Load zone-by-hour tables ----------
+# %% Step 2
+# Loads tables
 def load_ts(name):
     df = pd.read_csv(f"{DATA_DIR}/{name}.csv")
     df["time"] = pd.to_datetime(df["time"])
     df = df.set_index("time").sort_index()
     df.columns = df.columns.astype(int)
     return df
-
-occ     = load_ts("occupancy")   # busy chargers per zone-hour (TARGET source)
-dur     = load_ts("duration")    # charging duration (h)
-vol     = load_ts("volume")      # charged energy (kWh)
-e_price = load_ts("e_price")     # electricity price
-s_price = load_ts("s_price")     # service fee
+# Loads 5-time series table values
+occ     = load_ts("occupancy")
+dur     = load_ts("duration")
+vol     = load_ts("volume")
+e_price = load_ts("e_price")
+s_price = load_ts("s_price")
 ZONES = list(occ.columns)
 N_Z = len(ZONES)
 
-# ---------- 2. Spatial tables ----------
+# Spatial table
 adj = pd.read_csv(f"{DATA_DIR}/adj.csv");      adj.columns = adj.columns.astype(int);  adj.index = adj.columns
 dist = pd.read_csv(f"{DATA_DIR}/distance.csv"); dist.columns = dist.columns.astype(int); dist.index = dist.columns
 
-# ---------- 3. Station table -> zone capacity & location ----------
+# Station table
 inf = pd.read_csv(f"{DATA_DIR}/inf.csv")
 inf["TAZID"] = inf["TAZID"].astype(int)
 zone_info = inf.groupby("TAZID").agg(
@@ -164,14 +147,13 @@ zone_info = inf.groupby("TAZID").agg(
 ).reindex(ZONES)
 zone_info["charger_density_km2"] = zone_info["capacity"] / (zone_info["area"] / 1e6)
 
-# ---------- 4. Weather (context only; not used in main experiments) ----------
+# Weather context
 def load_weather(name):
     w = pd.read_csv(f"{DATA_DIR}/{name}.csv")
     w["time"] = pd.to_datetime(w["time"], format="%Y/%m/%d %H:%M")
     return w.set_index("time").sort_index()
 weather = load_weather("weather_central")
 
-# ---------- 5. FIXED chronological split (CP610 Ch.1: fix splits BEFORE results) ----------
 # 1-day gaps between parts to reduce leakage through autocorrelation at the boundary.
 SPLITS = {
     "train": ("2022-09-01 00:00", "2022-11-30 23:00"),
@@ -186,12 +168,10 @@ def split_of(ts_index):
 split_lab = split_of(occ.index)
 print("Hours per split:", split_lab.value_counts().to_dict(), "\n")
 
-# =====================================================================
-#                      DATA-QUALITY AUDIT (Ch.2)
-# =====================================================================
+# Data quality audit
 audit = {}
 
-# ---- (a) UNIQUENESS & timeline completeness ----
+# Uniqueness
 full_idx = pd.date_range(occ.index.min(), occ.index.max(), freq="h")
 audit["duplicate_timestamps"] = int(occ.index.duplicated().sum())
 audit["missing_timestamps"]   = int(len(full_idx.difference(occ.index)))
@@ -199,7 +179,7 @@ audit["timeline"] = f"{occ.index.min()} -> {occ.index.max()} ({len(occ)} rows, e
 for nm, t in [("duration", dur), ("volume", vol), ("e_price", e_price), ("s_price", s_price), ("weather", weather)]:
     audit[f"timeline_matches_{nm}"] = bool(t.index.equals(occ.index))
 
-# ---- (b) CONSISTENCY: same zone set & ordering across tables ----
+# Consistency
 audit["zones_occ_eq_adj"]  = ZONES == list(adj.columns)
 audit["zones_occ_eq_dist"] = ZONES == list(dist.columns)
 audit["zones_missing_in_inf"] = sorted(set(ZONES) - set(inf["TAZID"]))
@@ -211,12 +191,12 @@ deg = adj.values.sum(1) - np.diag(adj.values)
 audit["adj_degree (min/median/max)"] = (int(deg.min()), float(np.median(deg)), int(deg.max()))
 audit["isolated_zones (degree 0)"] = [ZONES[i] for i in np.where(deg == 0)[0]]
 
-# ---- (c) COMPLETENESS: missing values ----
+# Completeness
 for nm, t in [("occupancy", occ), ("duration", dur), ("volume", vol),
               ("e_price", e_price), ("s_price", s_price), ("weather", weather)]:
     audit[f"NaN_{nm}"] = int(t.isna().sum().sum())
 
-# ---- (d) VALIDITY: allowed ranges ----
+# Validity
 cap = zone_info["capacity"]
 over_cap = occ.gt(cap, axis=1)
 audit["occ_negative_cells"]       = int((occ < 0).sum().sum())
@@ -228,11 +208,11 @@ audit["volume_negative_cells"]    = int((vol < 0).sum().sum())
 audit["price_nonpositive_cells"]  = int((e_price <= 0).sum().sum() + (s_price < 0).sum().sum())
 audit["zones_capacity_zero_or_nan"] = int((cap.isna() | (cap <= 0)).sum())
 
-# Validity error rate (Ch.2 definition): fraction of zone-hours with >=1 invalid value
+# Validity error rate
 invalid_mask = (occ < 0) | over_cap | (dur < 0) | (vol < 0)
 audit["validity_error_rate"] = float(invalid_mask.values.mean())
 
-# ---- (e) STUCK SENSORS: long runs of identical consecutive values ----
+# Stuck sensors
 def longest_run(s):
     g = (s != s.shift()).cumsum()
     return s.groupby(g).transform("size").max()
@@ -241,19 +221,18 @@ audit["zones_with_constant_run_>=24h"]  = int((run_len >= 24).sum())
 audit["zones_with_constant_run_>=168h"] = int((run_len >= 168).sum())
 audit["zones_always_zero"] = int((occ.sum() == 0).sum())
 
-# ---- (f) REPRESENTATIVENESS: how unequal are zones? ----
+# Representatives
 rate = occ.div(cap, axis=1)
 audit["capacity (min/median/max)"] = (float(cap.min()), float(cap.median()), float(cap.max()))
 audit["zones_capacity_<10"] = int((cap < 10).sum())
 audit["mean_occ_rate (train)"] = float(rate[split_lab == "train"].values.mean())
 audit["share_zone_hours_rate>=0.9 (train)"] = float((rate[split_lab == "train"] >= 0.9).values.mean())
 
-# ---------- Print audit ----------
-print("=" * 90); print("CP610 Ch.2 DATA-QUALITY AUDIT"); print("=" * 90)
+print("=" * 90); print("DATA-QUALITY AUDIT"); print("=" * 90)
 for k, v in audit.items():
     print(f"{k:<42}: {v}")
 
-# ---------- Per-zone audit table (used later for failure analysis) ----------
+# Per-zone audit table
 zone_audit = zone_info.copy()
 zone_audit["degree"] = deg
 zone_audit["max_constant_run_h"] = run_len.values
@@ -269,22 +248,17 @@ print(zone_audit.sort_values("over_cap_hours", ascending=False)
       [["capacity", "n_stations", "over_cap_hours", "max_rate", "max_constant_run_h"]].head(8))
 print("\nWorst zones by longest constant run:")
 print(zone_audit.sort_values("max_constant_run_h", ascending=False)
-      [["capacity", "mean_rate_train", "max_constant_run_h"]].head(8)) 
+      [["capacity", "mean_rate_train", "max_constant_run_h"]].head(8))
 
 # %% [markdown]
-# ## 3 · Diagnose anomalies before repairing them
+# This code loads and organizes UrbanEV’s time-series, spatial, station, and weather data, creates leakage-aware training/validation/test splits, performs a comprehensive data-quality audit to identify missing, inconsistent, or invalid values and sensor issues, and saves summary reports for further analysis.
 
-# %%
-# =====================================================================
-# CELL 3 — Diagnose anomalies found in the audit BEFORE choosing repairs
-#   (a) adjacency asymmetry   (b) non-integer occupancy (prior imputation?)
-#   (c) constant runs: genuine low use or frozen sensor?
-# =====================================================================
+# %% Step 3
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 plt.rcParams.update({"figure.dpi": 110, "font.size": 9, "axes.grid": True, "grid.alpha": 0.3})
 
-# ---------------- (a) Adjacency asymmetry ----------------
+# Adjacency symmetry
 A = adj.values.copy(); np.fill_diagonal(A, 0)
 asym = (A != A.T)
 n_asym_pairs = int(np.triu(asym).sum())
@@ -303,7 +277,7 @@ for z in [568, 777, 937, 943]:
     i = ZONES.index(z)
     print(f"  isolated zone {z}: nearest other zone at {nn1[i]/1000:.2f} km, capacity={cap[z]}")
 
-# ---------------- (b) Non-integer occupancy ----------------
+# Non-integer occupancy
 nonint = pd.DataFrame(~np.isclose(occ.values, np.round(occ.values)), index=occ.index, columns=ZONES)
 print("\n(b) NON-INTEGER OCCUPANCY")
 print(f"  cells: {int(nonint.values.sum())} | zones affected: {int(nonint.any().sum())} | "
@@ -313,7 +287,7 @@ by_day = nonint.sum(axis=1).resample("D").sum()
 print("  top days by count:\n", by_day[by_day > 0].sort_values(ascending=False).head(8).to_string())
 print("  top zones by count:\n", nonint.sum().sort_values(ascending=False).head(5).to_string())
 
-# ---------------- (c) Constant runs ----------------
+# Constant runs
 runs = []
 for z in ZONES:
     s = occ[z]
@@ -345,8 +319,6 @@ print("\n  10 longest runs:")
 print(runs.sort_values("length", ascending=False)
       [["zone", "start", "end", "length", "value", "capacity", "rate", "split_at_start"]].head(10).to_string(index=False))
 
-# Evidence base: how often does a zone have a whole DAY with zero variation, outside long runs?
-# If genuine zones almost never have a flat 24h day, long flat runs are implausible as real behaviour.
 daily_range = (occ.resample("D").max() - occ.resample("D").min())
 flat_day_share = (daily_range == 0).mean()
 print("\n  share of flat days per zone (daily max == min):")
@@ -354,7 +326,6 @@ print(f"    median zone: {flat_day_share.median():.3f} | 90th pct: {flat_day_sha
 print("    correlation(flat-day share, capacity):",
       round(np.corrcoef(flat_day_share.values, cap.values)[0, 1], 3))
 
-# Cells covered by runs of at least L hours, by split (how much data a threshold would remove)
 def run_mask(min_len):
     m = pd.DataFrame(False, index=occ.index, columns=ZONES)
     for _, r in runs[runs["length"] >= min_len].iterrows():
@@ -365,7 +336,7 @@ for L in [24, 48, 72, 168]:
     m = run_mask(L)
     print(f"    L={L:>3}h: " + ", ".join(f"{k}={m[split_lab == k].values.mean():.4f}" for k in ["train", "val", "test"]))
 
-# ---------------- Figure: example zones with long runs highlighted ----------------
+# Creating figure
 ex = runs.sort_values("length", ascending=False)["zone"].drop_duplicates().head(4).tolist()
 fig, axes = plt.subplots(len(ex), 1, figsize=(11, 2.0 * len(ex)), sharex=True)
 for ax, z in zip(axes, ex):
@@ -382,30 +353,22 @@ plt.tight_layout(); plt.savefig(f"{FIG_DIR}/fig_audit_constant_runs.png", bbox_i
 runs.to_csv(f"{RES_DIR}/constant_runs.csv", index=False)
 
 # %% [markdown]
-# ## 4 · Evidence-based cleaning and missingness analysis (MCAR vs MAR)
+# This code performs a deeper analysis of UrbanEV’s data quality by examining spatial adjacency and distances, identifying non-integer occupancy values, detecting prolonged periods of constant occupancy (potential sensor issues), comparing these patterns across training, validation, and test sets, and generating visualizations and CSV reports to document the findings.
 
-# %%
-# =====================================================================
-# CELL 4 — Evidence-based cleaning (CP610 Ch.2)
-#   1) symmetrize adjacency
-#   2) mask frozen-feed runs (>= STUCK_MIN_H constant hours) as missing
-#   3) Ch.2 missingness-by-group analysis (MCAR vs MAR)
-#   4) zone eligibility rule (decided on TRAIN only)
-#   5) save clean objects for later cells
-# =====================================================================
+# %% Step 4
 import pickle
 
-STUCK_MIN_H = 48          # main setting; 24 h and 72 h are re-tested later (sensitivity)
-MIN_VALID_TRAIN = 0.70    # a zone needs >= 70% valid TRAIN hours to be modelled / used as neighbour
+STUCK_MIN_H = 48
+MIN_VALID_TRAIN = 0.70
 
-# ---------- 1) Symmetric adjacency (union) ----------
+# Symmetric adjacency
 A_sym = ((adj.values + adj.values.T) > 0).astype(int)
 np.fill_diagonal(A_sym, 0)
 adj_sym = pd.DataFrame(A_sym, index=ZONES, columns=ZONES)
 print(f"Adjacency symmetrized: {int(A_sym.sum()//2)} undirected edges; "
       f"isolated zones: {[z for z in ZONES if adj_sym.loc[z].sum()==0]}")
 
-# ---------- 2) Frozen-feed mask ----------
+# Frozen-feed mask
 def build_stuck_mask(series_df, min_len):
     m = pd.DataFrame(False, index=series_df.index, columns=series_df.columns)
     for z in series_df.columns:
@@ -416,8 +379,8 @@ def build_stuck_mask(series_df, min_len):
     return m
 
 stuck = build_stuck_mask(occ, STUCK_MIN_H)
-occ_clean = occ.mask(stuck)                       # frozen cells -> NaN (no imputation of targets)
-rate_clean = occ_clean.div(cap, axis=1)           # occupancy rate in [0, 1]
+occ_clean = occ.mask(stuck)
+rate_clean = occ_clean.div(cap, axis=1)
 nonint_flag = pd.DataFrame(~np.isclose(occ.values, np.round(occ.values)),
                            index=occ.index, columns=ZONES)
 
@@ -426,14 +389,14 @@ print(f"\nMasked cells (runs >= {STUCK_MIN_H} h): {int(stuck.values.sum())} "
 print("Masked share by split:",
       {k: round(float(stuck[split_lab == k].values.mean()), 4) for k in ["train", "val", "test"]})
 
-# System-wide outage check: share of zones whose value did not change from the previous hour
+# System-wide outage check
 unchanged_share = (occ.diff() == 0).mean(axis=1)
 print("\nShare of zones unchanged vs previous hour — median: "
       f"{unchanged_share.median():.3f}, 99th pct: {unchanged_share.quantile(.99):.3f}")
 print("Hours with >= 80% of zones unchanged:",
       unchanged_share[unchanged_share >= 0.8].index.strftime('%Y-%m-%d %H:%M').tolist()[:15])
 
-# ---------- 3) Missingness by group (Ch.2: is it MCAR or MAR?) ----------
+# Missingness by group
 cap_group = pd.qcut(cap, 3, labels=["small", "medium", "large"])
 miss_by_cap = stuck.mean().groupby(cap_group, observed=False).mean()
 miss_by_month = stuck.mean(axis=1).groupby(stuck.index.to_period("M")).mean()
@@ -443,7 +406,6 @@ print("\nMasked share by month:\n", miss_by_month.round(4).to_string())
 from scipy.stats import chi2_contingency, spearmanr
 zone_miss = stuck.mean()
 rho, p_rho = spearmanr(zone_miss.values, cap.values)
-RHO_MISSING = rho  # kept for the final summary (Cell 16)
 ct = pd.crosstab(cap_group, zone_miss > 0)
 chi2, p_chi, _, _ = chi2_contingency(ct)
 print(f"\nSpearman(zone masked share, capacity) = {rho:.3f} (p={p_rho:.2e})")
@@ -451,7 +413,7 @@ print(f"Chi-square: capacity tercile vs 'zone has any masked hour' -> chi2={chi2
 print("=> If p < 0.05, missingness depends on an observed variable (MAR, not MCAR): "
       "evaluating only valid cells over-represents some zone types, so we report results per subgroup.")
 
-# ---------- 4) Zone eligibility (decided on TRAIN only -> no test information used) ----------
+# Zone eligibility
 valid = ~stuck
 valid_share = pd.DataFrame({k: valid[split_lab == k].mean() for k in ["train", "val", "test"]})
 eligible = valid_share["train"] >= MIN_VALID_TRAIN
@@ -463,11 +425,10 @@ print(valid_share.loc[ZONES_OK].describe().round(3).to_string())
 low_test = valid_share.loc[ZONES_OK, "test"]
 print(f"Eligible zones with < 50% valid TEST hours: {int((low_test < 0.5).sum())} -> {low_test[low_test < 0.5].index.tolist()}")
 
-# Spring Festival 2023 (Jan 21-27): how much valid data remains? (matters for robustness analysis)
 sf = (occ.index >= "2023-01-21") & (occ.index <= "2023-01-27 23:00")
 print(f"\nSpring Festival week: valid share over eligible zones = {valid.loc[sf, ZONES_OK].values.mean():.3f}")
 
-# ---------- Figure: data availability over time ----------
+# Data availability over time figure
 fig, ax = plt.subplots(2, 1, figsize=(11, 4.5), sharex=True)
 daily_masked = stuck[ZONES_OK].mean(axis=1).resample("D").mean()
 ax[0].fill_between(daily_masked.index, daily_masked.values, step="mid", color="tab:red", alpha=0.6)
@@ -483,7 +444,6 @@ ax[1].xaxis.set_major_formatter(mdates.DateFormatter("%b"))
 ax[1].text(pd.Timestamp("2023-01-21"), ax[1].get_ylim()[1]*0.9, " Spring\n Festival", fontsize=8)
 plt.tight_layout(); plt.savefig(f"{FIG_DIR}/fig_data_availability.png", bbox_inches="tight"); plt.show()
 
-# ---------- 5) Save everything later cells need ----------
 clean = dict(
     occ=occ, occ_clean=occ_clean, rate_clean=rate_clean, stuck=stuck, nonint_flag=nonint_flag,
     cap=cap, zone_info=zone_info, adj_sym=adj_sym, dist=dist,
@@ -497,22 +457,14 @@ valid_share.to_csv(f"{RES_DIR}/valid_share_by_zone.csv")
 print(f"\nSaved clean data -> {WORK}/clean_data.pkl")
 
 # %% [markdown]
-# ## 5 · Urban exploration: temporal and spatial structure
+# This code cleans and prepares the UrbanEV dataset by identifying and masking potentially faulty sensor readings (constant occupancy for 48+ hours), symmetrizing the spatial adjacency matrix, analyzing missing-data patterns and zone eligibility, visualizing data availability over time, and saving the cleaned dataset and associated metadata for subsequent modeling.
 
-# %%
-# =====================================================================
-# CELL 5 — Urban EDA targeted at the RQ (CP610 project req. 2 & 3)
-#   (1) temporal structure: hour-of-week profile, holidays
-#   (2) spatial structure: Moran's I on raw rate AND on anomalies
-#       (anomaly = rate minus the zone's own TRAIN hour-of-week mean)
-#   (3) is usage-pattern similarity just distance in disguise?
-#   All statistics use TRAIN hours only (no peeking at val/test).
-# =====================================================================
+# %% Step 5
 R = rate_clean.copy()
 tr = (split_lab == "train").values
-how = (R.index.dayofweek * 24 + R.index.hour).values           # hour-of-week 0..167
+how = (R.index.dayofweek * 24 + R.index.hour).values
 
-# ---------- Calendar (official 2022-23 Chinese public holidays in the period) ----------
+# Calendar
 HOLIDAYS = [("Mid-Autumn", "2022-09-10", "2022-09-12"),
             ("National Day", "2022-10-01", "2022-10-07"),
             ("New Year", "2022-12-31", "2023-01-02"),
@@ -521,12 +473,11 @@ is_holiday = pd.Series(False, index=R.index)
 for _, a, b in HOLIDAYS:
     is_holiday[(R.index >= a) & (R.index <= pd.Timestamp(b) + pd.Timedelta(hours=23))] = True
 
-# ---------- Zone hour-of-week profile from TRAIN only ----------
-profile = R[tr].groupby(how[tr]).mean()                         # 168 x Z
+# Zone hour-of-week profile
+profile = R[tr].groupby(how[tr]).mean()
 profile = profile.reindex(range(168)).interpolate(limit_direction="both")
-anom = R - profile.reindex(how).values                          # deviation from own routine
-
-# ===================== (1) Temporal structure =====================
+anom = R - profile.reindex(how).values
+# Temporal structure
 fig, ax = plt.subplots(1, 2, figsize=(12, 3.4), gridspec_kw={"width_ratios": [1, 1.6]})
 city_how = R[tr].mean(axis=1).groupby(how[tr]).mean()
 ax[0].plot(range(168), city_how.values, color="tab:blue")
@@ -555,11 +506,10 @@ low_h = int(city_how.groupby(np.arange(168) % 24).mean().idxmin())
 print(f"  busiest hour of day: {peak_h}:00 | quietest: {low_h}:00")
 print("  monthly mean rate:", R.mean(axis=1).groupby(R.index.to_period('M')).mean().round(3).to_dict())
 
-# How much of the variance does the zone's own routine explain? (sets expectations for neighbours)
 var_raw = np.nanvar(R.values[tr]); var_anom = np.nanvar(anom.values[tr])
 print(f"  share of train variance explained by zone hour-of-week profile: {1 - var_anom/var_raw:.3f}")
 
-# ===================== (2) Spatial structure: Moran's I =====================
+# Spatial structure
 D = dist.values.copy()
 K_EDA = 5
 W_knn = np.zeros((N_Z, N_Z))
@@ -589,7 +539,7 @@ for wname, W in [("kNN-5 distance", W_knn), ("adjacency", W_adj)]:
     I, p, e0 = moran_perm_test(zone_mean, W)
     print(f"  Moran's I of zone MEAN rate [{wname:<15}]: I={I:.3f}, permutation p={p:.3f} (null mean {e0:.3f})")
 
-# Hourly Moran's I: raw rate vs anomaly (does the UNEXPECTED part cluster in space?)
+# Spatial autocorrelation
 tr_idx = np.where(tr)[0]
 I_raw = np.array([morans_I(R.values[t], W_knn) for t in tr_idx])
 I_anom = np.array([morans_I(anom.values[t], W_knn) for t in tr_idx])
@@ -598,9 +548,9 @@ print(f"  hourly Moran's I (kNN-5), median over train hours: raw={np.nanmedian(I
       f"anomaly={np.nanmedian(I_anom):.3f} (adjacency anomaly={np.nanmedian(I_anom_adj):.3f})")
 print(f"  expected under no autocorrelation: {-1/(N_Z-1):.4f}")
 
-# ===================== (3) Similarity vs distance =====================
-prof_corr = np.corrcoef(profile.values.T)                                  # routine similarity
-anom_corr = anom[tr].corr(min_periods=500).values                          # co-movement of surprises
+#  Similarity vs distance
+prof_corr = np.corrcoef(profile.values.T)
+anom_corr = anom[tr].corr(min_periods=500).values
 iu = np.triu_indices(N_Z, 1)
 dkm = D[iu] / 1000
 rho_p, _ = spearmanr(dkm, prof_corr[iu]); rho_a, _ = spearmanr(dkm, np.nan_to_num(anom_corr[iu]))
@@ -617,7 +567,7 @@ jac = np.array([len(set(top_sim[i]) & set(nn_idx[i])) / len(set(top_sim[i]) | se
 print(f"  Jaccard overlap (5 nearest vs 5 most similar): mean {jac.mean():.3f}, "
       f"zones with zero overlap: {(jac == 0).mean():.1%}")
 
-# ---------- Figure: map + Moran by hour + similarity-distance decay ----------
+# Creates figure
 fig, ax = plt.subplots(1, 3, figsize=(15, 4.2))
 zi = zone_info
 for i in range(N_Z):
@@ -645,7 +595,7 @@ ax[2].set_xscale("log"); ax[2].set_xlabel("distance between zones (km)"); ax[2].
 ax[2].set_title("Does similarity decay with distance?"); ax[2].legend(fontsize=8)
 plt.tight_layout(); plt.savefig(f"{FIG_DIR}/fig_eda_spatial.png", bbox_inches="tight"); plt.show()
 
-# ---------- Save EDA objects ----------
+# Saves EDA objects
 eda = dict(profile=profile, how=how, is_holiday=is_holiday, HOLIDAYS=HOLIDAYS,
            prof_corr=prof_corr, anom_corr=anom_corr, I_raw=I_raw, I_anom=I_anom)
 with open(f"{WORK}/eda.pkl", "wb") as fh:
@@ -653,30 +603,20 @@ with open(f"{WORK}/eda.pkl", "wb") as fh:
 print("\nSaved EDA objects ->", f"{WORK}/eda.pkl")
 
 # %% [markdown]
-# ## 6 · Feed-restart check and first zone-typing attempt (TF-IDF, CP610 Ch. 4)
+# This code performs exploratory data analysis (EDA) on UrbanEV’s temporal and spatial occupancy patterns by examining hourly and weekly usage trends, holiday effects, spatial autocorrelation using Moran’s I, and similarities between zones relative to their geographic distances, while generating visualizations and saving the analysis results for future modeling.
 
-# %%
-# =====================================================================
-# CELL 6 — (A) feed-restart artifact check (transparent rule)
-#          (B) POI zone types: zone = document, POI category = word,
-#              TF-IDF + k-means (CP610 Ch.4), k chosen by silhouette
-#          (C) administrative district of each zone (for interpretation)
-# =====================================================================
+# %% Step 6
 from sklearn.neighbors import BallTree
 from sklearn.feature_extraction.text import TfidfTransformer
 from sklearn.cluster import KMeans
 from sklearn.metrics import silhouette_score
 
-# ---------------- (A) Feed-restart artifact check ----------------
-# Signature of a restart/backfill: almost ALL zones change value in the same hour.
-# Normal median share unchanged = 0.46. Rule: unchanged share < 0.25 AND the city-wide anomaly
-# is unusually negative (< 1st percentile of TRAIN hours). Spring Festival (high unchanged share) cannot match.
 city_anom = anom.mean(axis=1)
 thr_anom = city_anom[split_lab == "train"].quantile(0.01)
 print("(A) FEED-RESTART CHECK")
 print(f"  unchanged-share percentiles (1/5/50%): {unchanged_share.quantile([.01,.05,.5]).round(3).tolist()}")
 low_share = (unchanged_share < 0.25)
-low_share.iloc[0] = False                                  # first hour has no previous hour
+low_share.iloc[0] = False
 restart = low_share & (city_anom < thr_anom)
 print(f"  hours with unchanged share < 0.25: {int(low_share.sum())}")
 print(f"  ...of which city anomaly < 1st pct ({thr_anom:.3f}): {int(restart.sum())}")
@@ -686,10 +626,10 @@ if restart.any():
     print(f"  city mean rate on flagged hours {R[restart].mean(axis=1).mean():.3f} vs typical {R.mean(axis=1).median():.3f}")
     rate_clean.loc[restart, :] = np.nan
     occ_clean.loc[restart, :] = np.nan
-    stuck.loc[restart, :] = True                            # treat as invalid everywhere downstream
+    stuck.loc[restart, :] = True
     print(f"  -> masked {int(restart.sum())} hours for all zones (now total masked share {stuck.values.mean():.2%})")
 
-# ---------------- (B) POI catchment documents ----------------
+# POI catchment documents
 poi = pd.read_csv(f"{DATA_DIR}/poi.csv").dropna()
 print("\n(B) POI categories:", poi["primary_types"].nunique())
 print(poi["primary_types"].value_counts().to_string())
@@ -705,18 +645,17 @@ cat_codes = pd.Categorical(poi["primary_types"], categories=cats).codes
 counts = pd.DataFrame(0, index=ZONES, columns=cats, dtype=float)
 zone_poi_sets = {z: set() for z in ZONES}
 for (_, row), ids in zip(st.iterrows(), idx_lists):
-    zone_poi_sets[int(row["TAZID"])].update(ids.tolist())   # union -> a POI is counted once per zone
+    zone_poi_sets[int(row["TAZID"])].update(ids.tolist())
 for z, ids in zone_poi_sets.items():
     if ids:
         counts.loc[z] = np.bincount(cat_codes[list(ids)], minlength=len(cats))
 print(f"\nPOIs per zone catchment: median {counts.sum(1).median():.0f}, min {counts.sum(1).min():.0f}, "
       f"zones with 0 POIs: {(counts.sum(1) == 0).sum()}")
 
-# TF-IDF: highlights what is DISTINCTIVE about a zone, not what is common everywhere
+# TF-IDF
 tfidf = TfidfTransformer(sublinear_tf=True, norm="l2")
 X_tfidf = tfidf.fit_transform(counts.values).toarray()
 
-# ---------------- k-means with k chosen by silhouette ----------------
 sil = {}
 for k in range(3, 9):
     km = KMeans(n_clusters=k, n_init=20, random_state=SEED).fit(X_tfidf)
@@ -726,7 +665,7 @@ K_TYPES = max(sil, key=sil.get)
 km = KMeans(n_clusters=K_TYPES, n_init=20, random_state=SEED).fit(X_tfidf)
 zone_type_id = pd.Series(km.labels_, index=ZONES)
 
-# Name each cluster by its most distinctive POI categories (centroid TF-IDF weights)
+# Naming each cluster
 centroids = pd.DataFrame(km.cluster_centers_, columns=cats)
 type_names = {}
 for c in range(K_TYPES):
@@ -744,14 +683,14 @@ summary = pd.DataFrame({
 print(f"\nChosen k = {K_TYPES}")
 print(summary.to_string())
 
-# Peak hour per type (do different zone functions charge at different times?)
+# Peak hour per type
 type_profile = profile.T.groupby(zone_type.values).mean().T
 print("\nPeak / trough hour-of-day by zone type:")
 for t in type_profile.columns:
     hd = type_profile[t].groupby(np.arange(168) % 24).mean()
     print(f"  {t:<60} peak {hd.idxmax():>2}:00 (rate {hd.max():.3f}) | trough {hd.idxmin():>2}:00 (rate {hd.min():.3f})")
 
-# ---------------- (C) Administrative district (optional, needs geopandas) ----------------
+# Administrative district
 zone_district = pd.Series("unknown", index=ZONES)
 try:
     import geopandas as gpd
@@ -768,7 +707,7 @@ try:
 except Exception as e:
     print("\nDistrict join skipped:", e)
 
-# ---------------- Figure: zone-type map + type profiles ----------------
+# Creates a figure
 fig, ax = plt.subplots(1, 2, figsize=(13, 4.3))
 cmap = plt.get_cmap("tab10")
 for c in range(K_TYPES):
@@ -784,7 +723,7 @@ ax[1].set_xticks(range(12, 168, 24)); ax[1].set_xticklabels(["Mon","Tue","Wed","
 ax[1].set_title("Mean hour-of-week occupancy rate by zone type (train)"); ax[1].legend(fontsize=6.5)
 plt.tight_layout(); plt.savefig(f"{FIG_DIR}/fig_zone_types.png", bbox_inches="tight"); plt.show()
 
-# ---------------- Save ----------------
+# Saves zone meta data
 zone_meta = pd.DataFrame({"zone_type": zone_type, "zone_type_id": zone_type_id,
                           "district": zone_district, "capacity": cap,
                           "n_poi_1km": counts.sum(1), "mean_rate_train": zone_mean})
@@ -796,21 +735,13 @@ with open(f"{WORK}/zone_meta.pkl", "wb") as fh: pickle.dump(dict(zone_meta=zone_
 print("\nSaved zone_meta + updated clean_data.pkl")
 
 # %% [markdown]
-# ## 6B · Zone types from real zone polygons (location quotients + k-means)
+# This code identifies potential system-wide charging station feed restarts and masks affected data, uses nearby Points of Interest (POIs) to classify zones into urban area types through TF-IDF and K-means clustering, analyzes occupancy patterns across these zone types and administrative districts, generates visualizations, and saves the updated cleaned dataset and zone metadata for further modeling.
 
-# %%
-# =====================================================================
-# CELL 6B — Zone typing from REAL zone polygons
-#   Why: with only 3 POI categories present in every zone, IDF is constant,
-#   so TF-IDF collapses to plain proportions (a Ch.4 limitation we report).
-#   We use the urban-analytics analogue of TF-IDF — the LOCATION QUOTIENT
-#   (zone share / city share: "what is distinctive here") — plus POI density,
-#   road density and distance to the CBD. All features are static (no leakage).
-# =====================================================================
+# %% Step 7
 import geopandas as gpd
 from sklearn.preprocessing import StandardScaler
 
-# ---------- Inspect the shapefile properly ----------
+# Inspect the shapefile
 shp = gpd.read_file(f"{DATA_DIR}/SZ_districts/SZ_districts.shp")
 print(shp.drop(columns="geometry").head(3).to_string())
 print("\nunique values -> TAZID:", shp["TAZID"].nunique(), "| ZONE:", shp["ZONE"].nunique())
@@ -819,13 +750,12 @@ shp["TAZID"] = shp["TAZID"].astype(int)
 missing_poly = sorted(set(ZONES) - set(shp["TAZID"]))
 print(f"\nOur 275 zones found in shapefile: {275 - len(missing_poly)} | missing: {missing_poly}")
 
-# ---------- One polygon per TAZ, metric CRS (UTM 50N) for true areas ----------
 shp_utm = shp.to_crs(epsg=32650)
 taz = shp_utm.dissolve(by="TAZID", aggfunc={"LENG_ROAD": "sum", "ZONE": "first"})
 taz["area_km2"] = taz.geometry.area / 1e6
 taz = taz.reindex(ZONES)
 
-# ---------- POIs inside each zone polygon ----------
+# POI inside each zone polygon
 poi_g = gpd.GeoDataFrame(poi[["primary_types"]],
                          geometry=gpd.points_from_xy(poi["longitude"], poi["latitude"]),
                          crs="EPSG:4326").to_crs(epsg=32650)
@@ -833,20 +763,19 @@ joined = gpd.sjoin(poi_g, taz[["geometry"]].dropna().reset_index(), predicate="w
 cnt_poly = joined.groupby(["TAZID", "primary_types"]).size().unstack(fill_value=0).reindex(index=ZONES, columns=cats).fillna(0)
 n_zero = int((cnt_poly.sum(1) == 0).sum())
 print(f"POIs assigned to our zones: {int(cnt_poly.values.sum()):,} | zones with 0 POIs in polygon: {n_zero}")
-# Fallback for zones without a polygon or POIs: use the 1-km station catchment counts from Cell 6
 use_fallback = (cnt_poly.sum(1) == 0) | taz["area_km2"].isna()
 cnt_final = cnt_poly.copy(); cnt_final.loc[use_fallback] = counts.loc[use_fallback]
 area_final = taz["area_km2"].copy()
-area_final[use_fallback] = np.pi * RADIUS_KM ** 2          # catchment area for fallback zones
+area_final[use_fallback] = np.pi * RADIUS_KM ** 2
 print(f"Fallback (catchment) used for {int(use_fallback.sum())} zones")
 
-# ---------- Urban features ----------
+# Urban features
 share = cnt_final.div(cnt_final.sum(1), axis=0)
 city_share = cnt_final.sum(0) / cnt_final.values.sum()
-LQ = share.div(city_share, axis=1)                          # location quotient (>1 = over-represented)
-LQ.columns = ["LQ_" + c.split()[0] for c in LQ.columns]     # LQ_business / LQ_food / LQ_lifestyle
+LQ = share.div(city_share, axis=1)
+LQ.columns = ["LQ_" + c.split()[0] for c in LQ.columns]
 
-CBD = (22.5431, 114.0579)                                   # Futian CBD (lat, lon)
+CBD = (22.5431, 114.0579)
 def hav_km(lat1, lon1, lat2, lon2):
     p = np.pi / 180
     a = (np.sin((lat2 - lat1) * p / 2) ** 2 + np.cos(lat1 * p) * np.cos(lat2 * p) * np.sin((lon2 - lon1) * p / 2) ** 2)
@@ -854,14 +783,14 @@ def hav_km(lat1, lon1, lat2, lon2):
 
 feat = pd.DataFrame(index=ZONES)
 feat["log_poi_density"]  = np.log1p(cnt_final.sum(1) / area_final)
-feat["log_road_density"] = np.log1p((taz["LENG_ROAD"] / 1000) / taz["area_km2"])   # km per km2
+feat["log_road_density"] = np.log1p((taz["LENG_ROAD"] / 1000) / taz["area_km2"])
 feat["log_road_density"] = feat["log_road_density"].fillna(feat["log_road_density"].median())
 feat["dist_cbd_km"]      = hav_km(zone_info.lat.values, zone_info.lon.values, *CBD)
 feat = feat.join(LQ)
 print("\nZone feature summary:\n", feat.describe().round(3).to_string())
 print("\nFeature correlations:\n", feat.corr(method="spearman").round(2).to_string())
 
-# ---------- k-means on standardized features; k by silhouette with min cluster size ----------
+# k-means on standardized features
 Xz = StandardScaler().fit_transform(feat.values)
 MIN_CLUSTER = 15
 res = {}
@@ -875,7 +804,7 @@ K_TYPES = max(valid_k, key=lambda k: valid_k[k][0])
 km = valid_k[K_TYPES][2]
 print(f"Chosen k = {K_TYPES} (best silhouette among solutions with every cluster >= {MIN_CLUSTER} zones)")
 
-# ---------- Name clusters from centroid z-scores ----------
+# Name clusters from centroid z-scores
 labels_hi_lo = {"log_poi_density": ("dense", "sparse"), "log_road_density": ("road-dense", "road-sparse"),
                 "dist_cbd_km": ("peripheral", "central"), "LQ_business": ("business/residential", "low-bus/res"),
                 "LQ_food": ("food-heavy", "food-light"), "LQ_lifestyle": ("services-heavy", "services-light")}
@@ -889,7 +818,6 @@ zone_type_id = pd.Series(km.labels_, index=ZONES)
 zone_type = zone_type_id.map(type_names)
 print("\nCluster centroids (z-scores):\n", cent.rename(index=type_names).round(2).to_string())
 
-# Simple, robust second grouping: urban intensity terciles by POI density
 intensity = pd.qcut(feat["log_poi_density"], 3, labels=["low-density", "mid-density", "high-density"]).astype(str)
 
 summary = pd.DataFrame({
@@ -908,7 +836,6 @@ for t in type_profile.columns:
     hd = type_profile[t].groupby(np.arange(168) % 24).mean()
     print(f"  {t:<45} peak {hd.idxmax():>2}:00 | trough {hd.idxmin():>2}:00 | amplitude {hd.max()-hd.min():.3f}")
 
-# ---------- District ----------
 if 2 <= shp["ZONE"].nunique() <= 20:
     zone_district = taz["ZONE"].astype(str).fillna("unknown")
     print("\nZones per district (ZONE field):\n", zone_district.value_counts().to_string())
@@ -916,7 +843,7 @@ else:
     zone_district = pd.Series("n/a", index=ZONES)
     print("\nZONE field is not a district label (too many/few values) -> using CBD distance + types instead")
 
-# ---------- Figure ----------
+# Creates a figure
 fig, ax = plt.subplots(1, 2, figsize=(13, 4.5))
 taz_ll = taz.to_crs(epsg=4326)
 cmap = plt.get_cmap("tab10")
@@ -934,27 +861,15 @@ ax[1].set_xticks(range(12, 168, 24)); ax[1].set_xticklabels(["Mon","Tue","Wed","
 ax[1].set_title("Mean hour-of-week occupancy rate by zone type (train)"); ax[1].legend(fontsize=7)
 plt.tight_layout(); plt.savefig(f"{FIG_DIR}/fig_zone_types.png", bbox_inches="tight"); plt.show()
 
-# ---------- Save (overwrites Cell 6 zone_meta) ----------
 zone_meta = pd.DataFrame({"zone_type": zone_type, "zone_type_id": zone_type_id, "intensity": intensity,
                           "district": zone_district, "capacity": cap, "mean_rate_train": zone_mean}).join(feat)
 zone_meta.to_csv(f"{RES_DIR}/zone_meta.csv")
 with open(f"{WORK}/zone_meta.pkl", "wb") as fh:
     pickle.dump(dict(zone_meta=zone_meta, poi_counts=cnt_final, type_names=type_names), fh)
-print("\nSaved zone_meta.pkl") 
+print("\nSaved zone_meta.pkl")
 
-# %% [markdown]
-# ## 7 · Neighbour sets (training data only) and out-of-sample information test
+# %% Step 7
 
-# %%
-# =====================================================================
-# CELL 7 — Neighbour sets (TRAIN data only) + out-of-sample information test
-#   N1_geo     : k nearest zones by distance
-#   N1_adj     : polygon-adjacent zones (variable size)
-#   N2_pattern : top-k Pearson similarity of TRAIN hour-of-week profiles
-#                (item-based kNN similarity, CP610 Ch.3)
-#   N2_comove  : top-k correlation of TRAIN anomalies (co-movement of surprises)
-#   N3_random  : k random zones, 5 seeds (control for "just more features")
-# =====================================================================
 from scipy.stats import wilcoxon
 
 K = 5
@@ -982,7 +897,7 @@ def build_neighbour_sets(k):
 
 NB_SETS = build_neighbour_sets(K)
 
-# ---------------- Descriptives & overlap (SQ2) ----------------
+# Descriptives and overlap
 def jaccard(a, b):
     a, b = set(a), set(b)
     return len(a & b) / len(a | b) if (a | b) else np.nan
@@ -1008,8 +923,8 @@ for a in main_sets[:4]:
         ov.loc[a, b] = np.nanmean([jaccard(NB_SETS[a][i], NB_SETS[b][i]) for i in range(N_Z)])
 print(ov.round(3).to_string())
 
-# ---------------- Neighbour-mean anomaly matrices ----------------
-Aval = anom.values                                       # T x Z (NaN where masked)
+# Neighbour-mean anomaly matrices
+Aval = anom.values
 def neighbour_mean(M, nb):
     out = np.full_like(M, np.nan)
     for i in range(N_Z):
@@ -1020,7 +935,7 @@ def neighbour_mean(M, nb):
     return out
 NB_ANOM = {s: neighbour_mean(Aval, NB_SETS[s]) for s in NB_SETS}
 
-# ---------------- Out-of-sample incremental R^2 (fit TRAIN, score VAL) ----------------
+# Out-of-sample incremental R^2
 sl = split_lab.values
 def oos_delta_r2(h, nbm):
     """Per zone: R2_val[y ~ own + nbr] - R2_val[y ~ own], where y = anomaly(t+h)."""
@@ -1056,7 +971,7 @@ print("\nOUT-OF-SAMPLE INCREMENTAL R² OF NEIGHBOUR MEAN ANOMALY (fit train, sco
 print(info.pivot(index="set", columns="h", values="median_dR2").round(4).rename(columns=lambda c: f"median ΔR² h={c}").to_string())
 print(info.pivot(index="set", columns="h", values="share_zones_improved").round(3).rename(columns=lambda c: f"share improved h={c}").to_string())
 
-# Paired Wilcoxon across zones (preliminary evidence, not the final test)
+# Paired Wilcoxon across zones
 print("\nPaired Wilcoxon signed-rank across zones (two-sided):")
 for h in HORIZONS:
     for a, b in [("N1_geo", "N3_random"), ("N2_pattern", "N3_random"), ("N2_pattern", "N1_geo"), ("N2_comove", "N1_geo")]:
@@ -1065,7 +980,7 @@ for h in HORIZONS:
         stat, p = wilcoxon(x[m], y[m])
         print(f"  h={h}  {a:<11} vs {b:<10}: median diff={np.median(x[m]-y[m]):+.4f}, p={p:.2e}, n={m.sum()}")
 
-# ---------------- Figure ----------------
+# Creates a figure
 fig, ax = plt.subplots(1, 3, figsize=(15, 4.2))
 taz_ll = taz.to_crs(epsg=4326)
 ex_zone = ZONES[int(np.argmax([dist.values[i, NB_SETS["N2_pattern"][i]].mean() < 30000 for i in range(N_Z)]))]
@@ -1094,37 +1009,33 @@ ax[2].set_ylabel("median out-of-sample ΔR²"); ax[2].set_title("Extra informati
 ax[2].legend(fontsize=7)
 plt.tight_layout(); plt.savefig(f"{FIG_DIR}/fig_neighbour_sets.png", bbox_inches="tight"); plt.show()
 
-# ---------------- Save ----------------
 with open(f"{WORK}/neighbours.pkl", "wb") as fh:
     pickle.dump(dict(NB_SETS=NB_SETS, K=K, RAND_SEEDS=RAND_SEEDS, info=info, dR2=dR2), fh)
 info.to_csv(f"{RES_DIR}/neighbour_info_oos.csv", index=False)
-print("\nSaved neighbours.pkl") 
+print("\nSaved neighbours.pkl")
 
 # %% [markdown]
-# ## 8 · High-utilization definition, leakage-safe features and automated leakage test
+# This code constructs and compares different zone-neighbourhood definitions (geographic, adjacency-based, usage-pattern-based, co-movement-based, and random), evaluates how much neighbouring zones improve occupancy anomaly predictions using out-of-sample R² and statistical significance tests, and generates visualizations and reports to determine which neighbourhood relationships provide the most predictive information.
 
-# %%
-# =====================================================================
-# CELL 8 — High-utilization definition + leakage-safe feature builder
-#          + automated temporal-leakage unit test (CP610 Ch.1)
-# =====================================================================
-R_full = rate_clean.values.astype(np.float32)               # T x Z, NaN = masked
+# %% Step 8
+
+R_full = rate_clean.values.astype(np.float32)
 TIMES = rate_clean.index
 T = len(TIMES)
 SPL = split_lab.values
 TR = SPL == "train"
 HOW = (TIMES.dayofweek * 24 + TIMES.hour).values
 
-# ---------- TRAIN-only zone profile & thresholds ----------
+# TRAIN-only zone profile and thresholds
 PROF = (pd.DataFrame(R_full[TR]).groupby(HOW[TR]).mean()
-        .reindex(range(168)).interpolate(limit_direction="both").values.astype(np.float32))   # 168 x Z
+        .reindex(range(168)).interpolate(limit_direction="both").values.astype(np.float32))
 HU_Q = 0.90
-HU_THR = np.nanquantile(R_full[TR], HU_Q, axis=0).astype(np.float32)                         # per-zone threshold
+HU_THR = np.nanquantile(R_full[TR], HU_Q, axis=0).astype(np.float32)
 HU_ABS = 0.80
 print(f"Zone-relative high-utilization threshold (train q{int(HU_Q*100)}): "
       f"min {HU_THR.min():.3f} | median {np.median(HU_THR):.3f} | max {HU_THR.max():.3f}")
 
-# ---------- Static zone features ----------
+# Static zone features
 STATIC = pd.DataFrame({
     "log_cap": np.log(cap.values),
     "dist_cbd": zone_meta["dist_cbd_km"].values,
@@ -1136,7 +1047,6 @@ E_PRICE = e_price[ZONES].values.astype(np.float32)
 S_PRICE = s_price[ZONES].values.astype(np.float32)
 HOLI = is_holiday.values.astype(np.float32)
 
-# ---------- helpers ----------
 def lag(M, k):
     """value at t-k (k>0 = past, k<0 = future)."""
     if k == 0: return M.copy()
@@ -1158,13 +1068,13 @@ def nb_agg(M, nb, how="mean"):
                 out[:, i] = np.nanmean(sub, axis=1) if how == "mean" else np.nanmax(sub, axis=1)
     return out
 
-def as_col(M):                    # T x Z -> long vector (row order: t-major, zone-minor)
+def as_col(M):
     return M.reshape(-1)
 
-def tile_time(v):                 # length-T vector -> T x Z
+def tile_time(v):
     return np.repeat(v[:, None], N_Z, axis=1).astype(np.float32)
 
-def tile_zone(v):                 # length-Z vector -> T x Z
+def tile_zone(v):
     return np.repeat(v[None, :], T, axis=0).astype(np.float32)
 
 BASE_FEATS = ["r_lag0", "r_lag1", "r_lag2", "r_lag3", "r_tgt_lag24", "r_tgt_lag168",
@@ -1198,7 +1108,7 @@ def feature_mats(Rm, h, nb=None):
                   "nb_a_roll3": roll_mean(NBA, 3), "nb_max_lag0": NBM, "nb_r_tgt_lag24": lag(NBR, 24 - h)})
     return F
 
-# ---------- Row eligibility per horizon (same rows for EVERY model -> fair comparison) ----------
+# Row eligibility per horizon
 def row_meta(h):
     t = np.arange(T)
     ok_t = t + h < T
@@ -1213,8 +1123,8 @@ def row_meta(h):
     })
     meta["split"] = SPL[meta["t_idx"].values]
     meta["tgt_time"] = TIMES[np.clip(meta["t_idx"].values + h, 0, T - 1)]
-    meta["hu"] = meta["y"].values >= HU_THR[meta["z_idx"].values]          # zone-relative
-    meta["hu_abs"] = meta["y"].values >= HU_ABS                            # absolute (secondary)
+    meta["hu"] = meta["y"].values >= HU_THR[meta["z_idx"].values]
+    meta["hu_abs"] = meta["y"].values >= HU_ABS
     return meta[as_col(keep)].reset_index(drop=True), as_col(keep)
 
 _NB_CACHE = {}
@@ -1226,9 +1136,7 @@ def make_dataset(h, nb_name=None):
     X = pd.DataFrame({c: as_col(F[c])[keep] for c in cols}).astype(np.float32)
     return X, meta
 
-# =====================================================================
-# Leakage unit test: scramble the FUTURE after t0 -> features at t <= t0 must not change
-# =====================================================================
+# Leakage unit test
 def leakage_test(h, nb_name):
     rng = np.random.default_rng(SEED)
     t0 = int(np.where(SPL == "test")[0][200])
@@ -1249,7 +1157,7 @@ for h in [1, 3, 6]:
         bad = leakage_test(h, s)
         print(f"  h={h} {s:<11}: {'PASS' if not bad else 'FAIL -> ' + str(bad)}")
 
-# ---------- Sanity checks on one dataset ----------
+# Sanity checks on one dataset
 X1, M1 = make_dataset(1, "N1_geo")
 i = 12345
 t_i, z_i = M1.loc[i, "t_idx"], M1.loc[i, "z_idx"]
@@ -1259,7 +1167,7 @@ nb_vals = R_full[t_i, NB_SETS["N1_geo"][z_i]]
 assert np.isclose(X1.loc[i, "nb_r_lag0"], np.nanmean(nb_vals)), "neighbour mean misaligned"
 print("\nAlignment asserts: PASS (lag0, target, neighbour mean)")
 
-# ---------- Dataset summary ----------
+# Dataset summary
 print(f"\nDataset h=1 with neighbours: X shape {X1.shape}")
 summ = M1.groupby("split").agg(rows=("y", "size"), hu_share=("hu", "mean"), hu_abs_share=("hu_abs", "mean"),
                                mean_y=("y", "mean"))
@@ -1275,16 +1183,12 @@ print("\nHigh-utilization share by target hour (train), top 5:\n", hu_hour.sort_
 del X1, M1
 
 # %% [markdown]
-# ## 9 · Baselines (validation)
+# This code builds the forecasting datasets for predicting future zone utilization at 1-, 3-, and 6-hour horizons, engineers temporal, calendar, pricing, zone, and neighbour-based features, defines high-utilization labels, checks for data leakage and feature alignment, and summarizes dataset quality and utilization patterns.
 
-# %%
-# =====================================================================
-# CELL 9 — Baselines on VALIDATION (test is touched once, at the very end)
-#   B1 persistence | B2 hour-of-week mean (train) | B3 seasonal naive 24h
-#   B4 seasonal naive 168h | B5 routine + phi_h * current anomaly (phi fit on train)
-# =====================================================================
+# %% Step 9
 
-# ---------- Shared evaluation helpers (re-used by every later cell) ----------
+
+# Shared evaluation helpers
 def metrics(y, p):
     e = p - y
     return dict(MAE=float(np.mean(np.abs(e))), RMSE=float(np.sqrt(np.mean(e ** 2))),
@@ -1307,14 +1211,13 @@ def evaluate(pred, meta, mask=None, tag=""):
 def per_zone_abs_err(pred, meta, mask):
     return pd.Series(np.abs(np.asarray(pred)[mask] - meta["y"].values[mask])).groupby(meta["z_idx"].values[mask]).mean()
 
-# ---------- Baselines ----------
+# Baselines
 def baseline_preds(X, meta, h):
     P = {}
     P["B1_persistence"] = X["r_lag0"].values
     P["B2_how_mean"] = X["prof_tgt"].values
     P["B3_seasonal_24h"] = np.where(np.isnan(X["r_tgt_lag24"]), X["prof_tgt"], X["r_tgt_lag24"])
     P["B4_seasonal_168h"] = np.where(np.isnan(X["r_tgt_lag168"]), X["prof_tgt"], X["r_tgt_lag168"])
-    # B5: y - prof = phi_h * anomaly_now  (one global phi per horizon, least squares on TRAIN)
     tr = (meta["split"] == "train").values
     a, r = X["anom_lag0"].values[tr], (meta["y"].values - X["prof_tgt"].values)[tr]
     phi = float(np.dot(a, r) / np.dot(a, a))
@@ -1341,11 +1244,10 @@ for h in HORIZONS:
     print(f"\n--- horizon h = {h} ---")
     print(base_df[base_df.h == h][cols].sort_values("MAE_all").round(4).to_string(index=False))
 
-# Best baseline per horizon = the bar LightGBM must beat
 best_base = base_df.loc[base_df.groupby("h")["MAE_all"].idxmin(), ["h", "model", "MAE_all", "MAE_HU"]]
 print("\nBest baseline per horizon (by overall MAE):\n", best_base.round(4).to_string(index=False))
 
-# ---------- Figure: baseline MAE by horizon, overall vs high-utilization ----------
+# Creates a figure
 fig, ax = plt.subplots(1, 2, figsize=(11, 3.6), sharey=False)
 for name in base_df["model"].unique():
     d = base_df[base_df.model == name].sort_values("h")
@@ -1356,20 +1258,12 @@ for a, t in zip(ax, ["All validation hours", "High-utilization hours"]):
 ax[0].legend(fontsize=7)
 plt.tight_layout(); plt.savefig(f"{FIG_DIR}/fig_baselines_val.png", bbox_inches="tight"); plt.show()
 
-base_df.to_csv(f"{RES_DIR}/baselines_val.csv", index=False) 
+base_df.to_csv(f"{RES_DIR}/baselines_val.csv", index=False)
 
 # %% [markdown]
-# ## 10 · Hyper-parameter search on validation (no-neighbour model only), then freeze
+# This code establishes evaluation metrics and zone-level error calculations, generates five baseline forecasting models (persistence, hourly routine, 24-hour and 168-hour seasonal, and routine-plus-anomaly), compares their validation performance across forecast horizons and utilization levels, and saves the results and comparison plots.
 
-# %%
-# =====================================================================
-# CELL 10 — Hyperparameter search on VALIDATION ONLY (CP610 Ch.1 step 4)
-#   * tuned once, on the NO-NEIGHBOUR model (N0) at h=3 -> no tuning in
-#     favour of any neighbour set
-#   * loss function (l2 / l1 / huber) is part of the search
-#   * winning params FROZEN for all horizons and all neighbour sets;
-#     only the number of trees is set per horizon (early stopping, N0)
-# =====================================================================
+# %% Step 10
 import time
 
 N_TRIALS = 50
@@ -1380,7 +1274,7 @@ ES_ROUNDS = 100
 def lgb_params(cfg, seed=SEED):
     p = dict(cfg)
     if p["objective"] == "huber":
-        p["alpha"] = 0.1                          # Huber transition point on the 0-1 rate scale
+        p["alpha"] = 0.1
     p.update(dict(learning_rate=LR, metric="l1", verbosity=-1, seed=seed, bagging_seed=seed,
                   feature_fraction_seed=seed, data_random_seed=seed, deterministic=True,
                   force_row_wise=True, num_threads=os.cpu_count(), bagging_freq=1))
@@ -1398,7 +1292,7 @@ def lgb_fit(Xtr, ytr, cfg, Xva=None, yva=None, num_round=MAX_ROUNDS, seed=SEED):
 def predict(model, X, num_iteration=None):
     return np.clip(model.predict(X, num_iteration=num_iteration), 0, 1)
 
-# ---------- Search space ----------
+# Search space
 SPACE = dict(num_leaves=[31, 63, 127, 255], min_data_in_leaf=[50, 100, 200, 500],
              feature_fraction=[0.6, 0.8, 1.0], bagging_fraction=[0.7, 0.8, 1.0],
              lambda_l2=[0.0, 1.0, 10.0], objective=["l2", "l1", "huber"])
@@ -1411,7 +1305,7 @@ while len(trials) < N_TRIALS:
     if key not in seen:
         seen.add(key); trials.append(cfg)
 
-# ---------- Data for tuning (h = 3, N0) ----------
+# Data for tuning
 H_TUNE = 3
 X3, M3 = make_dataset(H_TUNE, None)
 tr3, va3 = (M3["split"] == "train").values, (M3["split"] == "val").values
@@ -1443,7 +1337,7 @@ for k in ["feature_fraction", "bagging_fraction", "lambda_l2"]: BEST_CFG[k] = fl
 print("\nFROZEN hyperparameters:", BEST_CFG)
 del X3
 
-# ---------- Number of trees per horizon (early stopping with N0 on val), then frozen ----------
+# Number of trees per horizon
 BEST_ITERS, N0_VAL = {}, []
 for h in HORIZONS:
     Xh, Mh = make_dataset(h, None)
@@ -1458,7 +1352,7 @@ for h in HORIZONS:
     print((imp / imp.sum()).sort_values(ascending=False).head(8).round(3).to_string())
     del Xh
 
-# ---------- N0 vs best baseline on validation ----------
+#  N0 vs best baseline on validation
 n0_df = pd.DataFrame(N0_VAL)
 comp = n0_df[["h", "MAE_all", "RMSE_all", "MAE_HU", "bias_HU", "MAE_zone_avg"]].merge(
     base_df.loc[base_df.groupby("h")["MAE_all"].idxmin(), ["h", "model", "MAE_all", "MAE_HU"]]
@@ -1473,14 +1367,9 @@ with open(f"{WORK}/tuning.pkl", "wb") as fh:
 print("\nSaved tuning.pkl  |  BEST_ITERS:", BEST_ITERS)
 
 # %% [markdown]
-# ## 11 · Main controlled experiment — test set used once
+# This code tunes a LightGBM model through 50 randomized hyperparameter trials using 3-hour-ahead validation data, selects the best configuration, determines the optimal number of boosting rounds for each forecast horizon, evaluates the model against the best baseline, examines feature importance, and saves the tuning results and model settings.
 
-# %%
-# =====================================================================
-# CELL 11 — MAIN CONTROLLED EXPERIMENT (test set used ONCE)
-#   Fixed model (frozen hyperparams + frozen n_trees per horizon), trained on
-#   TRAIN+VAL; only the neighbour set changes. Resumable checkpoints.
-# =====================================================================
+# %% Step 11
 import time, glob
 CKPT = f"{WORK}/ckpt"; os.makedirs(CKPT, exist_ok=True)
 
@@ -1492,9 +1381,9 @@ H_ORDER = [6, 3, 1]
 
 PLAN = []
 for h in H_ORDER:
-    for v in MAIN_VARIANTS + SECONDARY + RANDOMS:      # first pass: seed 0 of everything
+    for v in MAIN_VARIANTS + SECONDARY + RANDOMS:
         PLAN.append((h, v, 0))
-    for s in MAIN_SEEDS[1:]:                           # then extra seeds for the main variants
+    for s in MAIN_SEEDS[1:]:
         for v in MAIN_VARIANTS:
             PLAN.append((h, v, s))
 
@@ -1522,7 +1411,7 @@ for h in H_ORDER:
     meta_file = f"{CKPT}/meta_test_h{h}.pkl"
     if not todo_h and os.path.exists(meta_file):
         continue
-    # ---- build base features once per horizon ----
+    # build base features once per horizon
     meta_h, keep_h = row_meta(h)
     Fb = feature_mats(R_full, h, None)
     Xb = pd.DataFrame({c: as_col(Fb[c])[keep_h] for c in BASE_FEATS}).astype(np.float32); del Fb
@@ -1555,14 +1444,11 @@ for h in H_ORDER:
 
 print(f"\nAll fits complete. Session time: {(time.time()-t_all)/60:.1f} min")
 
-# =====================================================================
-#                      ASSEMBLE TEST RESULTS
-# =====================================================================
+# Assembling test results
 rows, TEST_PRED = [], {}
 for h in HORIZONS:
     meta_te = pd.read_pickle(f"{CKPT}/meta_test_h{h}.pkl")
     TEST_PRED[("meta", h)] = meta_te
-    # baselines on test (computed once, here)
     Xh, Mh = make_dataset(h, None)
     te = (Mh["split"] == "test").values
     bp, _ = baseline_preds(Xh, Mh, h)
@@ -1589,39 +1475,32 @@ agg = (res.groupby(["h", "group"])
                MAE_normal=("MAE_normal", "mean"), RMSE_all=("RMSE_all", "mean"),
                bias_HU=("bias_HU", "mean"), MAE_zone_avg=("MAE_zone_avg", "mean"),
                nb_gain=("nb_gain", "mean"))
-          .reset_index())
+          .reset_index()) 
 n0 = agg[agg.group == "N0"].set_index("h")
 agg["dMAE_vs_N0_%"] = agg.apply(lambda r: 100 * (r.MAE_all / n0.loc[r.h, "MAE_all"] - 1), axis=1)
 agg["dMAE_HU_vs_N0_%"] = agg.apply(lambda r: 100 * (r.MAE_HU / n0.loc[r.h, "MAE_HU"] - 1), axis=1)
-agg["group"] = pd.Categorical(agg["group"], order, ordered=True)
-agg = agg.sort_values(["h", "group"])
-agg.to_csv(f"{RES_DIR}/test_results_summary.csv", index=False)
+agg["group"] = pd.Categorical(agg["group"], order, ordered=True) 
+agg = agg.sort_values(["h", "group"]) 
+agg.to_csv(f"{RES_DIR}/test_results_summary.csv", index=False) 
 
-show = ["group", "n_runs", "MAE_all", "MAE_all_sd", "MAE_HU", "MAE_HU_sd", "MAE_normal",
-        "bias_HU", "MAE_zone_avg", "dMAE_vs_N0_%", "dMAE_HU_vs_N0_%", "nb_gain"]
-print("\nTEST RESULTS (mean over seeds / random sets; negative Δ = better than N0)")
+show = ["group", "n_runs", "MAE_all", "MAE_all_sd", "MAE_HU", "MAE_HU_sd", "MAE_normal", 
+        "bias_HU", "MAE_zone_avg", "dMAE_vs_N0_%", "dMAE_HU_vs_N0_%", "nb_gain"] 
+print("\nTEST RESULTS (mean over seeds / random sets; negative Δ = better than N0)") 
 for h in HORIZONS:
-    print(f"\n--- horizon h = {h} ---")
-    print(agg[agg.h == h][show].round(5).to_string(index=False))
+    print(f"\n--- horizon h = {h} ---") 
+    print(agg[agg.h == h][show].round(5).to_string(index=False)) 
 
-with open(f"{WORK}/test_preds.pkl", "wb") as fh:
+with open(f"{WORK}/test_preds.pkl", "wb") as fh: 
     pickle.dump(dict(TEST_PRED=TEST_PRED, res=res, agg=agg, PLAN=PLAN), fh)
-print("\nSaved test_preds.pkl") 
+print("\nSaved test_preds.pkl")
 
 # %% [markdown]
-# ## 12 · Statistical significance (Wilcoxon, Holm, day-block bootstrap)
+# This code trains and evaluates the final LightGBM models across all forecast horizons, neighbour strategies, and random seeds, using checkpointing to resume interrupted runs; it then generates test predictions, compares performance against baseline and no-neighbour models, aggregates results across seeds, measures neighbour-feature importance, and saves the predictions and evaluation summaries.
 
-# %%
-# =====================================================================
-# CELL 12 — Statistical significance on TEST (CP610 Ch.1 step 7)
-#   (1) paired Wilcoxon across zones + rank-biserial effect size + Holm
-#   (2) day-block bootstrap 95% CI of pooled ΔMAE (respects autocorrelation)
-#   (3) H3: is the relative gain larger in HU hours than in normal hours?
-#   Sign convention: Δ = variant − reference; NEGATIVE = variant is better.
-# =====================================================================
-from scipy.stats import rankdata
+# %% Step 12
+from scipy.stats import rankdata 
 
-MIN_ROWS_ALL, MIN_ROWS_HU = 168, 24
+MIN_ROWS_ALL, MIN_ROWS_HU = 168, 24 
 N_BOOT = 2000
 
 def holm(p):
@@ -1705,7 +1584,7 @@ for h in HORIZONS:
         print(f"\n=== h={h} | {sub} hours ===")
         print(sig[(sig.h == h) & (sig.subset == sub)][cols].round(4).to_string(index=False))
 
-# ---------------- (3) H3: relative gain in HU vs normal hours (same zones) ----------------
+# Relative gain in HU vs normal hours
 print("\n=== H3: is the relative change larger (more negative) in HU than in normal hours? ===")
 h3_rows = []
 for h in HORIZONS:
@@ -1727,7 +1606,7 @@ h3 = pd.DataFrame(h3_rows); h3["p_holm"] = holm(h3["p"].values)
 print(h3.round(4).to_string(index=False))
 h3.to_csv(f"{RES_DIR}/h3_test.csv", index=False)
 
-# ---------------- Hypothesis verdicts (alpha = 0.05, Holm-corrected) ----------------
+# Hypothesis verdicts
 def verdict(h, sub, comp):
     r = sig[(sig.h == h) & (sig.subset == sub) & (sig.comparison == comp)].iloc[0]
     better = r.pooled_dMAE_pct < 0 and r.CI95_high < 0 and r.p_holm < 0.05
@@ -1741,7 +1620,7 @@ for h in HORIZONS:
               f"pattern vs random: {verdict(h, sub, 'N2_pattern vs N3_random'):<20} | "
               f"H2 pattern vs geo: {verdict(h, sub, 'N2_pattern vs N1_geo')}")
 
-# ---------------- Figure: forest plot of pooled ΔMAE (%) with 95% CI ----------------
+# Creates a figure
 fig, axes = plt.subplots(1, 3, figsize=(15, 4.2), sharey=True)
 comps_plot = ["N1_geo vs N0", "N2_pattern vs N0", "N1_geo vs N3_random", "N2_pattern vs N3_random",
               "N2_pattern vs N1_geo", "N2_comove vs N3_random"]
@@ -1757,18 +1636,13 @@ plt.suptitle("Test-set ΔMAE with day-block bootstrap 95% CI", y=1.02)
 plt.tight_layout(); plt.savefig(f"{FIG_DIR}/fig_significance_forest.png", bbox_inches="tight"); plt.show()
 
 # %% [markdown]
-# ## 13 · Robustness across urban conditions
+# This code performs statistical significance testing on the test-set results, comparing geographic, pattern-based, adjacency, co-movement, and random neighbourhood strategies using Wilcoxon tests, Holm multiple-comparison correction, and day-block bootstrap confidence intervals; it evaluates whether improvements are stronger during high-utilization periods, produces hypothesis verdicts, and saves the statistical results and comparison plot.
 
-# %%
-# =====================================================================
-# CELL 13 — Robustness across urban conditions (exploratory, test set)
-#   For each subgroup: N0 MAE (difficulty) + pooled ΔMAE% [day-block 95% CI] for
-#   N2_pattern vs N3_random, N1_geo vs N3_random, N2_pattern vs N0
-# =====================================================================
+# %% Step 13
 N_BOOT_SG = 1000
 rng_sg = np.random.default_rng(SEED + 7)
 
-# ---- per-row mean absolute error over runs (cached) ----
+# Per-row mean absolute error over runs
 ERR = {}
 for h in HORIZONS:
     meta = TEST_PRED[("meta", h)]
@@ -1835,7 +1709,7 @@ for h in HORIZONS:
             out[lbl] = [fmt(r, k) for _, r in d.iterrows()]
         print(out.to_string(index=False))
 
-# ---------------- Figure: pattern vs random across subgroups (HU hours, h=3 and 6) ----------------
+# Creates a figure
 fig, axes = plt.subplots(1, 2, figsize=(14, 6), sharey=True)
 for ax, h in zip(axes, [3, 6]):
     d = rob[(rob.h == h) & (rob.subset == "HU")].reset_index(drop=True)
@@ -1855,7 +1729,7 @@ axes[0].legend(fontsize=8)
 plt.suptitle("Where do neighbours help? High-utilization hours, test set (95% day-block bootstrap CI)", y=1.01)
 plt.tight_layout(); plt.savefig(f"{FIG_DIR}/fig_robustness_HU.png", bbox_inches="tight"); plt.show()
 
-# ---------------- Figure: where is forecasting hard? (N0 MAE by subgroup, all hours, h=3) ----------------
+# Creates a figure
 d = rob[(rob.h == 3) & (rob.subset == "all")]
 fig, ax = plt.subplots(figsize=(8, 5))
 ax.barh([f"{g}: {l}" for g, l in zip(d.grouping, d.level)], d.N0_MAE_pp, color="tab:grey")
@@ -1864,15 +1738,10 @@ ax.set_title("Forecast difficulty by urban condition (N0, h=3, test)")
 plt.tight_layout(); plt.savefig(f"{FIG_DIR}/fig_difficulty_by_condition.png", bbox_inches="tight"); plt.show()
 
 # %% [markdown]
-# ## 14 · Per-zone failure analysis
+# This code conducts subgroup robustness analysis to identify where geographic and pattern-based neighbours improve forecasting, comparing their test-set errors against random-neighbour and no-neighbour models across zone types, urban intensity, capacity, time of day, day type, and test sub-periods; it uses day-block bootstrap confidence intervals and generates plots showing subgroup performance and forecast difficulty.
 
-# %%
-# =====================================================================
-# CELL 14 — Per-zone failure & interpretation analysis (CP610 req. 5f)
-#   Post-hoc diagnosis on test (no model is changed or selected here).
-#   Main contrast: N2_pattern vs N3_random (and vs N0), h = 6 and h = 3.
-# =====================================================================
-A_full = R_full - PROF[HOW]                                    # anomaly vs TRAIN routine
+# %% Step 14
+A_full = R_full - PROF[HOW]
 te_t = SPL == "test"
 pre_fest = te_t & (TIMES < "2023-01-21")
 fest = (TIMES >= "2023-01-21") & (TIMES <= "2023-01-27 23:00")
@@ -1884,7 +1753,7 @@ def zone_rel(h, v, ref, mask):
     n = pd.Series(np.ones(mask.sum())).groupby(z).sum()
     return 100 * (sv / sr - 1), n
 
-# ---------------- Zone attributes that could explain gains/losses ----------------
+# Zone attributes
 N2 = NB_SETS["N2_pattern"]
 attr = pd.DataFrame(index=range(N_Z))
 attr["zone"] = ZONES
@@ -1921,7 +1790,7 @@ print(f"\nCo-movement with pattern neighbours: train median {attr.comove_train.m
       f"test (non-festival) median {attr.comove_test.median():.3f}")
 print(f"Routine stability (train vs test profile corr): median {attr.routine_stability.median():.3f}")
 
-# ---------------- Per-zone gains ----------------
+# Per-zone gains
 targets = {}
 for h in [3, 6]:
     meta = TEST_PRED[("meta", h)]
@@ -1939,7 +1808,7 @@ for k, v in targets.items():
 meta3 = TEST_PRED[("meta", 3)]
 attr["N0_MAE_h3_pp"] = 100 * pd.Series(ERR[("N0", 3)]).groupby(meta3["z_idx"].values).mean().reindex(range(N_Z)).values
 
-# ---------------- Spearman: which attributes explain the gains? ----------------
+# Spearman correlation
 expl = ["log_capacity", "mean_rate_train", "nb_similarity", "nb_distance_km", "comove_train",
         "comove_test", "comove_drop", "routine_stability", "festival_mismatch", "valid_test_share"]
 rows = []
@@ -1960,12 +1829,12 @@ piv_p = sp.pivot(index="attribute", columns="target", values="p_holm")
 print(piv.astype(str).where(piv_p >= 0.05, piv.astype(str) + "*").to_string())
 print("* = Holm p < 0.05")
 
-# ---------------- Gain by zone type (h=6, HU, excl. festival) ----------------
+# Gain by zone type
 print("\nMedian per-zone HU gain vs random (h=6, excl. festival) by zone type:")
 print(attr.groupby("zone_type")["gainHU_vs_rand_h6"].agg(["median", "count",
       lambda s: (s < 0).mean()]).rename(columns={"<lambda_0>": "share_improved"}).round(3).to_string())
 
-# ---------------- Top gainers / losers ----------------
+# Top gainers / losers
 show_c = ["zone", "zone_type", "log_capacity", "nb_similarity", "comove_test", "routine_stability",
           "gainHU_vs_rand_h6", "gainHU_vs_N0_h6"]
 print("\nTop 8 zones that GAIN most from pattern neighbours (h=6, HU, excl. festival):")
@@ -1974,7 +1843,7 @@ print("\nTop 8 zones that LOSE most:")
 print(attr.dropna(subset=["gainHU_vs_rand_h6"]).nlargest(8, "gainHU_vs_rand_h6")[show_c].round(3).to_string(index=False))
 attr.to_csv(f"{RES_DIR}/zone_failure_attributes.csv", index=False)
 
-# ---------------- Figures ----------------
+# Creates figure
 fig, ax = plt.subplots(2, 2, figsize=(13, 9))
 taz_ll = taz.to_crs(epsg=4326)
 gplot = taz_ll.join(attr.set_index("zone")[["gainHU_vs_rand_h6"]])
@@ -1998,7 +1867,6 @@ ax[1, 0].set_xlabel("|festival response of zone − mean festival response of it
 ax[1, 0].set_ylabel("ΔMAE % during festival (h=6, all hours)")
 ax[1, 0].set_title(f"Festival failure vs response mismatch (ρ={r_:.2f}, p={p_:.1e})")
 
-# Example: zone with the largest HU gain and enough HU rows; one week of h=6 forecasts
 meta6 = TEST_PRED[("meta", 6)]
 cand = attr.dropna(subset=["gainHU_vs_rand_h6"]).nsmallest(10, "gainHU_vs_rand_h6")
 ex_i = int(cand.index[0]); ex_z = ZONES[ex_i]
@@ -2015,16 +1883,9 @@ ax[1, 1].legend(fontsize=7); ax[1, 1].xaxis.set_major_formatter(mdates.DateForma
 plt.tight_layout(); plt.savefig(f"{FIG_DIR}/fig_failure_analysis.png", bbox_inches="tight"); plt.show()
 
 # %% [markdown]
-# ## 15 · Sensitivity analysis (k, frozen-feed threshold)
+# This code investigates why pattern-based neighbours help some zones but hurt others by measuring zone-level forecasting gains, examining relationships with capacity, urban characteristics, neighbour similarity, co-movement, routine stability, and festival responses; it uses Holm-corrected Spearman correlations, identifies the biggest beneficiaries and worst-performing zones, and generates geographic and diagnostic visualizations of potential failure factors.
 
-# %%
-# =====================================================================
-# CELL 15 — Sensitivity analysis at h = 6 (CP610 Ch.1: robustness of conclusions)
-#   (a) neighbourhood size k in {3, 10}   (main: 5)
-#   (b) frozen-feed threshold L in {24, 72} h (main: 48) -> data re-cleaned, and
-#       routine / HU thresholds / pattern neighbours rebuilt from the new TRAIN data
-#   Comparison: N1_geo and N2_pattern vs mean of 3 random sets (same k, same data)
-# =====================================================================
+# %% Step 15
 H_S = 6
 SENS_RAND = [0, 1, 2]
 
@@ -2065,13 +1926,13 @@ def summarize(preds, meta, setting):
 
 SENS = []
 
-# ---------- Reference: main run, seed 0 (k=5, L=48) ----------
+# Main run reference
 ref_preds = {"N0": TEST_PRED[("N0", H_S, 0)], "N1_geo": TEST_PRED[("N1_geo", H_S, 0)],
              "N2_pattern": TEST_PRED[("N2_pattern", H_S, 0)],
              **{f"rand{s}": TEST_PRED[(f"N3_random_s{s}", H_S, 0)] for s in SENS_RAND}}
 SENS += summarize(ref_preds, TEST_PRED[("meta", H_S)], "MAIN k=5, L=48h")
 
-# ---------- (a) neighbourhood size ----------
+# Neighbourhood size
 for k_alt in [3, 10]:
     t0 = time.time()
     sets_k = build_neighbour_sets(k_alt)
@@ -2082,7 +1943,7 @@ for k_alt in [3, 10]:
     SENS += summarize(preds, meta_k, f"k={k_alt}, L=48h")
     print(f"k={k_alt} done ({(time.time()-t0)/60:.1f} min)")
 
-# ---------- (b) frozen-feed threshold: re-clean data, rebuild train-derived objects ----------
+# Frozen-feed threshold
 _orig = dict(R_full=R_full, PROF=PROF, HU_THR=HU_THR, STATIC=STATIC.copy())
 try:
     for L_alt in [24, 72]:
@@ -2090,7 +1951,6 @@ try:
         stuck_alt = build_stuck_mask(occ, L_alt)
         stuck_alt.loc[restart, :] = True
         R_alt = occ.mask(stuck_alt).div(cap, axis=1).values.astype(np.float32)
-        # rebuild every TRAIN-derived object for this cleaning rule
         R_full = R_alt
         PROF = (pd.DataFrame(R_full[TR]).groupby(HOW[TR]).mean()
                 .reindex(range(168)).interpolate(limit_direction="both").values.astype(np.float32))
@@ -2121,7 +1981,7 @@ print("\nSENSITIVITY (h=6). ΔMAE % vs mean of 3 random neighbour sets; negative
 print("CI = day-block bootstrap 95% CI for HU hours excluding the festival.")
 print(sens[cols].round(3).to_string(index=False))
 
-# ---------- Figure ----------
+# Creates figure
 fig, ax = plt.subplots(figsize=(9, 4))
 d = sens[sens.comparison == "N2_pattern vs random"].reset_index(drop=True)
 g = sens[sens.comparison == "N1_geo vs random"].reset_index(drop=True)
@@ -2134,19 +1994,15 @@ ax.scatter(d["dMAE_festival_%"], y - 0.12, marker="x", color="tab:red", label="N
 ax.axvline(0, color="k", lw=0.8); ax.set_yticks(y); ax.set_yticklabels(d.setting); ax.invert_yaxis()
 ax.set_xlabel("ΔMAE % vs random neighbours (HU hours excl. festival; × = festival week)")
 ax.set_title("Sensitivity of the main finding (h = 6)"); ax.legend(fontsize=8)
-plt.tight_layout(); plt.savefig(f"{FIG_DIR}/fig_sensitivity.png", bbox_inches="tight"); plt.show() 
+plt.tight_layout(); plt.savefig(f"{FIG_DIR}/fig_sensitivity.png", bbox_inches="tight"); plt.show()
 
 # %% [markdown]
-# ## 16 · Final outputs: main figure, LaTeX tables, FINDINGS.md, zip
+# Performs a sensitivity analysis of the 6-hour forecasting results by testing alternative neighbourhood sizes (k=3 and 10) and frozen-sensor masking thresholds (24 and 72 hours), comparing geographic and pattern-based neighbours against random neighbours across overall, high-utilization, and festival periods, calculating bootstrap confidence intervals and zone-level significance, and saving the results and sensitivity plot.
 
-# %%
-# =====================================================================
-# CELL 16 — Final outputs: corrected festival test, main figure,
-#           LaTeX tables (IEEE/booktabs), FINDINGS.md, downloadable zip
-# =====================================================================
+# %% Step 16
 import zipfile
 
-# ---------------- (1) Corrected festival-mismatch test ----------------
+# Corrected festival-mismatch test
 with warnings.catch_warnings():
     warnings.simplefilter("ignore", category=RuntimeWarning)
     pre_mean = np.nanmean(R_full[pre_fest], axis=0)
@@ -2166,7 +2022,7 @@ for h in [3, 6]:
         rho, p = spearmanr(m.iloc[:, 0], m.iloc[:, 1]); FEST_TEST[(h, e)] = (rho, p, len(m))
         print(f"    h={h}: Spearman(festival ΔMAE vs random, {e:<22}) = {rho:+.3f} (p={p:.2e}, n={len(m)})")
 
-# ---------------- (2) Main report figure ----------------
+# Main report figure
 panel_rows = []
 for h in HORIZONS:
     meta = TEST_PRED[("meta", h)]
@@ -2194,7 +2050,7 @@ axes[0].legend(fontsize=8)
 plt.suptitle("Which neighbours matter? Test set, 95% day-block bootstrap CI", y=1.03)
 plt.tight_layout(); plt.savefig(f"{FIG_DIR}/fig_MAIN_which_neighbours_matter.png", bbox_inches="tight", dpi=200); plt.show()
 
-# ---------------- (3) LaTeX tables (booktabs) ----------------
+# LaTeX tables
 def to_tex(df, caption, label, colfmt=None):
     colfmt = colfmt or "l" + "r" * (df.shape[1] - 1)
     esc = lambda s: str(s).replace("_", r"\_").replace("%", r"\%").replace("&", r"\&")
@@ -2242,18 +2098,18 @@ with open(f"{RES_DIR}/latex_tables.tex", "w") as fh:
     fh.write("% Requires \\usepackage{booktabs}\n\n" + tex1 + "\n\n" + tex2 + "\n\n" + tex3 + "\n")
 print("\n(3) LaTeX tables written -> results/latex_tables.tex")
 
-# ---------------- (4) FINDINGS.md (numbers pulled from results) ----------------
+# Findings
 def S(h, sub, comp, col): return sig[(sig.h == h) & (sig.subset == sub) & (sig.comparison == comp)][col].iloc[0]
 def A(h, grp, col): return agg[(agg.h == h) & (agg.group == grp)][col].iloc[0]
 sp_get = lambda tgt, a: sp[(sp.target == tgt) & (sp.attribute == a)]["rho"].iloc[0]
 lines = [
-"# FINDINGS — Which Neighbours Matter? (CP610)", "",
-"## Data quality (CP610 Ch.2)",
+"# FINDINGS — Which Neighbours Matter? ", "",
+"## Data quality",
 f"- 275 zones x 4,344 h (Sep 2022 - Feb 2023), no NaNs/duplicates/over-capacity values.",
 f"- Frozen feeds: constant runs >= {STUCK_MIN_H} h masked ({stuck.values.mean():.2%} of zone-hours; "
 f"train {stuck[split_lab=='train'].values.mean():.1%}, test {stuck[split_lab=='test'].values.mean():.1%}). "
 "Two system-wide outages (~25 Oct-1 Nov; from 20 Jan). Some zones frozen at 100% capacity for weeks.",
-f"- Missingness is MAR: small zones masked far more (Spearman with capacity rho={RHO_MISSING:.2f}); results reported per subgroup.",
+f"- Missingness is MAR: small zones masked far more (Spearman with capacity rho={rho:.2f}); results reported per subgroup.",
 "- 1 feed-restart hour (1 Nov) masked by a pre-stated rule; 691 non-integer (interpolated) cells flagged.", "",
 "## Urban structure (EDA)",
 "- Charging peaks ~01:00 and bottoms ~18:00 (inverse of traffic; consistent with overnight/off-peak charging).",
@@ -2299,13 +2155,15 @@ with open(f"{RES_DIR}/FINDINGS.md", "w") as fh:
 print("\n(4) FINDINGS.md written. Preview:\n")
 print("\n".join(lines))
 
-# ---------------- (5) Zip everything for download ----------------
 zip_path = f"{WORK}/cp610_outputs.zip"
 with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
     for folder in [FIG_DIR, RES_DIR]:
         for f in sorted(os.listdir(folder)):
             zf.write(os.path.join(folder, f), arcname=f"{os.path.basename(folder)}/{f}")
-print(f"\n(5) Download this file from the Kaggle 'Output' panel: {zip_path} "
+print(f"\n(5) All figures and results zipped to: {zip_path} "
       f"({os.path.getsize(zip_path)/1e6:.1f} MB)")
 print("Figures:", sorted(os.listdir(FIG_DIR)))
+
+# %% [markdown]
+# Performs the final reporting and results synthesis by correcting the festival-mismatch analysis, generating the main comparison figure and publication-ready LaTeX tables, compiling the study’s data-quality, urban-structure, forecasting, robustness, and limitation findings into `FINDINGS.md`, and packaging all figures and results into a downloadable ZIP archive.
 
